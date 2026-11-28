@@ -15,5 +15,9 @@
     flex: 0 0 auto;
     max-width: calc(100vw - #{2 * $-size-gap});
     max-height: calc(100vh - #{2 * $-size-gap});
+    // body is overflow:hidden, so content taller than the viewport (small
+    // resolutions) was clipped and buttons such as "Create party" were unreachable.
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 }
