@@ -4,7 +4,7 @@
 - **Regra do Roadmap:** Executar somente após conclusão dos gates da `0.0.1 Foundation` (`EVB-001`..`EVB-006`), com reproduções/evidências registradas por cenário.
 
 > **Revisão (Claude Code #2, 2026-11-28) — leia antes de usar.**
-> - **Status: rascunho em revisão; nenhum item aprovado por Luiz.** As prioridades vêm da auditoria ESTÁTICA (`ARQUITETURA-AUDITORIA.md`). Só A-01, A-13, A-14, A-16 e A-17 foram conferidos por mim no código; os demais achados (A-02..A-12, A-15, A-18..A-34) são relato do auditor. Prioridade P0/P1 aqui é proposta, não resultado de teste.
+> - **Status: aprovado por Luiz em 2026-11-28 como lista priorizada (não como verificação técnica; só 5 achados de auditoria foram conferidos no código).** As prioridades vêm da auditoria ESTÁTICA (`ARQUITETURA-AUDITORIA.md`). Só A-01, A-13, A-14, A-16 e A-17 foram conferidos por mim no código; os demais achados (A-02..A-12, A-15, A-18..A-34) são relato do auditor. Prioridade P0/P1 aqui é proposta, não resultado de teste.
 > - **Regra de execução (reproduzir antes de corrigir):** para cada item, primeiro escrever teste ou reprodução que falha na `v1.8.4`, depois o menor patch, depois o teste passando. Itens de servidor (STAB-002, 006, 011) e de `Code/encoding` são testáveis sem o Skyrim (`TPTests`); itens de hook do cliente (STAB-003, 004, 005, 010) precisam do jogo e dependem do smoke da Foundation, hoje BLOCKED.
 > - **Runtime-alvo local:** 1.7.104 (build `latest`, toolset MSVC 14.44; o 14.52 falha em `MemoryLayout.cpp:35`). Onde a tabela diz `EVB-002 (build Linux)`, o build Linux NÃO foi feito (só Windows).
 > - **Gate:** o 0.1 só começa depois do gate da Foundation. Não é aprovação enquanto o smoke de 2 clientes estiver BLOCKED.
@@ -29,3 +29,16 @@
 | **STAB-016** | **P2** | Corrigir documentação do alvo de runtime e toolchain | Decisão de Luiz 2026-11-28 (1.7.104), `EVB-002`, `EVB-FND-04` | — | README/ROADMAP/DEVELOPMENT/TESTING dizem 1.7.104 como `latest` e 1.6.1170 como alternativa; documentam MSVC 14.44, Node 20 + pnpm 9 e `--vs_toolset`. Não alterar sem confirmação de Luiz sobre o alvo oficial. |
 | **STAB-017** | **P1** | Avaliar backport de correções que existem só no `dev` (nada aplicado) | `EVB-FND-03-fix-sha-check.md` (Sonnet #2; ancestralidade conferida por mim para #939 e #945) | `EVB-002` | Para cada candidato: reproduzir na `v1.8.4`, revisar ABI/protocolo, preservar atribuição, teste de regressão e comparação com baseline. Candidatos: `cc4a108a` (#934 crash de waypoint), `25a0049a` (#937 freeze em `ExtraDataList`, 14 arquivos, revisar ABI), `83d8080f` (quest-start falho encerra quest do grupo; sobrepõe #839/#846), bloco de ownership #932 (6 commits; `e44ab60c` MUDA protocolo, exige versionamento), `e5e8cafe` (#939), `4ffec0a7` (#935). NÃO trazer `35ea49bf` (Angular 22/Node 26; lockfile v9 incompatível). `merge-tree` limpo só prova ausência de conflito textual, não que compile ou funcione. |
 | **STAB-013** | **P3** | Higiene de código e preparação para `0.2 Engine` (`static_assert`s, header initializer, TLS) | `A-34`, Issue `#817` | `STAB-005` | `s_summonCreatureEffectsHooks` movido para `.cpp`; `ShoutEquipData` `static_assert` corrigido; `ServerListService` ativa verificação TLS; `ScratchAllocator` morto resolvido. |
+
+## Acréscimos de 2026-11-28 (aprovados com o backlog; ainda sem implementação)
+
+| ID | Pri. | Título | Aceite |
+| --- | --- | --- | --- |
+| STAB-018 | P2 | Documentar e avisar na UI os padrões `bEnableMiscQuestSync=false` e `bSyncPlayerCalendar=false` | docs descrevem; teste ligado/desligado |
+| STAB-019 | P1 | Logs estruturados do ciclo de vida de ator (spawn, posse, morte, reconciliação) em nível debug | boss explicado por log; sem custo em info |
+| STAB-020 | P2 | Teste de regressão da UI em resolução pequena (base: `testlab/ui/responsive-check.cjs`) | "Launch party" clicável em 800x450 e 640x480 |
+| STAB-021 | P1 | `xmake install` deve incluir `UI/` | pacote novo abre a UI sem cópia manual |
+| STAB-022 | P2 | Documentar `bEnableItemDrops` (padrão false) e demais opções experimentais | docs + teste com a opção ligada |
+| STAB-023 | P2 | Tratar/reduzir o nível de `failed to retrieve actor to teleport` (12x/10x na rodada 2) | log sem erro para ator não carregado, ou causa corrigida |
+| STAB-024 | P1 | Concluir pendências do smoke de 2 clientes: movimento explícito, propagação da morte, entrega e drop de item, profiling em jogo, retest com save idêntico (boss e quest) | rodada supervisionada com `testlab/scripts/round.py`; evidência por passo |
+| STAB-025 | P2 | Avaliar condicionar a porta de depuração do CEF (8384, `OverlayApp.cpp:31`) a build de debug | release sem porta aberta; TestLab usa build de debug ou flag |

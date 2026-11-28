@@ -1,6 +1,6 @@
 # Revisão do gate · Foundation 0.0.1 (rascunho, 2026-11-28)
 
-**Veredito atual: gate NÃO atendido.** Critério do `ROADMAP.md` linha 7: *"Clean build on supported toolchain; two-client smoke test; baseline artifacts"*. Nada aqui é aprovação; o 0.1 só começa com os critérios abaixo verificados **e** aprovação explícita do Luiz.
+**Veredito técnico: gate NÃO atendido pelos critérios do ROADMAP. Status: ENCERRADA por decisão do dono em 2026-11-28, com ressalvas (itens pendentes = STAB-024, primeira tarefa da 0.1).** Critério do `ROADMAP.md` linha 7: *"Clean build on supported toolchain; two-client smoke test; baseline artifacts"*. Nada aqui é aprovação; o 0.1 só começa com os critérios abaixo verificados **e** aprovação explícita do Luiz.
 
 ## 1. Critérios do gate
 

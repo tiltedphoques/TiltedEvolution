@@ -56,7 +56,7 @@ Evidence in `D:\tmp\everbound-qa\run1\` (outside repo; screenshots may show pers
 
 ## Next action on resume
 
-Re-read this file and `docs-everbound/EVB-004-smoke-2-clientes.md`. If the smoke-test blocker is resolved, run the 7-step protocol and close the Foundation exit gate. If not, wait — do not improvise interactive game control.
+**Foundation 0.0.1 is CLOSED by owner decision (2026-11-28) with recorded caveats.** Read docs-everbound/GATE-FOUNDATION-0.0.1-REVISAO.md and the approved prioritized backlog (docs-everbound/BACKLOG-v0.1-ESTABILIDADE-RASCUNHO.md). First work items for 0.1: STAB-024 (finish the smoke items: explicit movement, death propagation, item hand-off and drops with `bEnableItemDrops=true`, in-game profiling, same-save retest; tooling in `testlab/`: `scripts/round.py`, `scripts/saves_guard.py`, `lab/logscan.py`) and STAB-002 (reproduce, then fix, the A-13 duplicate-AuthenticationRequest server crash). Reproduce before fixing. No tag/release/push without explicit authorization.
 
 ## 2 clientes (dono, 2026-11-28): PASS PARCIAL
 Join x2, spawn remoto mutuo e troca de celula (teleportToPlayer) evidenciados nos logs. Party, movimento, combate, inventario e desconexao limpa sem evidencia. Gate 0.0.1 ainda aberto. Detalhes e anomalias provisorias: docs-everbound/EVB-004-smoke-2-clientes.md (ultima secao).

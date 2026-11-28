@@ -31,6 +31,7 @@ class DedicatedServer:
     def __init__(self, run_dir: Path, startup_timeout: float = 150.0, extra: dict | None = None):
         # extra: {"Section": {"key": value}} appended to STServer.ini (e.g. Gameplay settings)
         self.extra = extra or {}
+        self.quit_attempted = False
         self.run_dir = run_dir
         self.port = free_udp_port()
         self.password = secrets.token_hex(8)
@@ -85,6 +86,9 @@ class DedicatedServer:
         code, or None if the server did not exit in time (caller may then hard-stop)."""
         if not self.proc or self.proc.poll() is not None:
             return self.proc.returncode if self.proc else None
+        if self.quit_attempted:
+            return None
+        self.quit_attempted = True
         helper = Path(__file__).with_name("console_quit.py")
         subprocess.run([sys.executable, str(helper), str(self.proc.pid)], timeout=timeout + 10, check=False)
         try:
