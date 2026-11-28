@@ -1,0 +1,9 @@
+# Pinned from the verified venv on 2026-11-28 (Python 3.10.11, Windows 11).
+pytest==9.2.0
+dxcam==0.3.0
+PyDirectInput==1.0.4
+opencv-python-headless==5.1.0.95
+numpy==2.2.6
+psutil==7.2.2
+pywin32==312
+pillow==12.3.0
