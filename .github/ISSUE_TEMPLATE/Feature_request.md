@@ -1,16 +1,20 @@
 ---
 name: Feature request
-about: Suggest an idea for this project
-title: ''
-labels: Feature
-assignees: ''
-
+about: Propose a reliability improvement or new capability
+title: "[Proposal] "
+labels: ""
 ---
 
-## Description
+## Problem / use case
 
-A short description about your feature request.
+## Proposed behavior
 
-## Additional context
+## Alternatives (including no change)
 
-Add any other context or screenshots about the feature request here.
+## Impact on engine, protocol, saves and compatibility
+
+## Acceptance criteria / tests
+
+## Dependencies and roadmap fit
+
+## Risks and rollback

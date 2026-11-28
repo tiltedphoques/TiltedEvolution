@@ -1,50 +1,60 @@
-# Skyrim Together
-#### codename "TiltedEvolution"
-![Build status](https://github.com/tiltedphoques/TiltedEvolution/workflows/Build%20windows/badge.svg?branch=master) [![Build linux](https://github.com/tiltedphoques/TiltedEvolution/actions/workflows/linux.yml/badge.svg)](https://github.com/tiltedphoques/TiltedEvolution/actions/workflows/linux.yml)  [![Discord](https://img.shields.io/discord/247835175860305931.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/skyrimtogether)
+# Skyrim Everbound
 
-<img src="https://avatars.githubusercontent.com/u/52131158?s=200&v=4" align="right"
-     alt="Size Limit logo by Anton Lovchikov" width="110" height="100">
+**One world. Many adventures.**
 
-TiltedEvolution is a framework created to enable multiplayer in Bethesda games, currently supporting **Skyrim Special Edition**.
+[Português (Brasil)](README.pt-BR.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+
+> **Development status: pre-alpha / foundation.** This is the proposed documentation for an independent fork of Skyrim Together Reborn (TiltedEvolution). No Everbound release, benchmark, or compatibility certification has been completed yet.
+
+## Vision
+
+Skyrim Everbound aims to make cooperative Skyrim campaigns reliable, consistent and recoverable without sacrificing the original game's exploration and freedom. Stability comes before features. Changes must be measurable, reproducible, and reversible wherever possible.
+
+## Project goals
+
+- Reduce crashes, blocked quests, duplicate entities and inconsistent inventories.
+- Make reconnection and recovery safe and predictable.
+- Preserve existing upstream functionality while improving it incrementally.
+- Validate complete cooperative campaigns, initially with two players, eventually with groups of up to eight.
+- Provide transparent diagnostics, automated regression tests and documented compatibility.
+
+## Initial support target
+
+| Component | Target (not yet certified) |
+| --- | --- |
+| Game | Skyrim Special Edition, Steam, runtime 1.7.104 (current target; 1.6.1170 builds but is not validated) |
+| Client | Windows x64 |
+| Dedicated server | Windows and Linux x64 |
+| Players | 2 initially; 2–8 for v1.0 validation |
+| Mods | Clean baseline with required dependencies; other mods tested separately |
+| Upstream | TiltedEvolution v1.8.4 (`54b3a85` abbreviated commit) |
+
+VR, Oldrim, consoles, alternative storefronts, additional runtime versions and arbitrary modlists are outside the initial support scope. Upstream compatibility is not Everbound certification. Do not use experimental builds on your only save.
 
 ## Getting started
-To play Skyrim Together, go to the [nexus page](https://www.nexusmods.com/skyrimspecialedition/mods/69993).
 
-For general information, go to the [TiltedEvolution Wiki](https://wiki.tiltedphoques.com/tilted-online/).
+There is no Everbound binary release yet. Developers can follow [the build guide](docs/DEVELOPMENT.md) to reproduce the upstream baseline before changing code. Players should consult [compatibility](docs/COMPATIBILITY.md) and [testing guidance](docs/TESTING.md). For the original mod, see the [upstream wiki](https://wiki.tiltedphoques.com/tilted-online/).
 
-Check out the [build guide](https://wiki.tiltedphoques.com/tilted-online/technical-documentation/build-guide) for setup and development info on the project. When writing code, check the CODE_GUIDELINES.md and make sure to run clang-format!
+## Documentation
 
-## Reporting bugs
-If you would like to report a bug please report them in the "Issues" tab on this page. Detailed and reproducible bug reports are of great importance for the development of the project.
+| Document | Purpose |
+| --- | --- |
+| [Roadmap](ROADMAP.md) | Milestones, dependencies and release gates |
+| [Architecture](docs/ARCHITECTURE.md) | Current topology and proposed evolution |
+| [Development](docs/DEVELOPMENT.md) | Build, debugging and Git workflow |
+| [Engineering standards](docs/ENGINEERING.md) | C++/engine/network coding conventions |
+| [Testing](docs/TESTING.md) | Regression matrix and measurable quality targets |
+| [Protocol](docs/NETWORK.md) | Replication, ownership and recovery contracts |
+| [Compatibility](docs/COMPATIBILITY.md) | Support tiers and mod policy |
+| [Backlog](docs/BACKLOG.md) | Initial issue/PR triage and implementation tasks |
+| [Release process](docs/RELEASING.md) | Versioning, packaging and rollback |
+| [Governance](docs/GOVERNANCE.md) | Maintainer responsibilities and decisions |
+| [Sources](docs/UPSTREAM.md) | Baseline references and audit limits |
 
 ## Contributing
-Have some experience in C++, and want to help advance the project faster? Contribute!
-- Check the issues, it's a good place to start when you don't know what to do.
-- Fork the repository and create pull requests to this repository.
-- Create pull requests to the "dev" branch, not to master.
-- Try to keep your code clean, following the code guidelines.
 
-## Main project source tree
+Start with [CONTRIBUTING.md](CONTRIBUTING.md), follow the inherited code conventions and submit small, independently testable changes. Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
-* [**client/**](./Code/client): Skyrim SE client: engine hooks, reverse-engineered game types and the sync logic.
-* [**immersive_launcher/**](./Code/immersive_launcher): `SkyrimTogether.exe`, which starts the game with the client loaded.
-* [**immersive_elf/**](./Code/immersive_elf): `EarlyLoad.dll` helper DLL for the launcher. Detects if Mod Organizer 2 was injected first.
-* [**tp_process/**](./Code/tp_process): Worker for the CEF (Chromium Embedded Framework) overlay.
-* [**skyrim_ui/**](./Code/skyrim_ui): In-game UI, written in Angular/TypeScript.
-* [**server/**](./Code/server): Game server (`STServer.dll`).
-* [**server_runner/**](./Code/server_runner): Dedicated server executable that hosts the server DLL.
-* [**encoding/**](./Code/encoding): Network message and struct definitions shared by the client and server.
-* [**common/**](./Code/common), [**base/**](./Code/base): Shared utilities.
-* [**components/**](./Code/components): Shared modules (console/settings, ESP loader, resources, ImGui).
-* [**tests/**](./Code/tests): Unit tests.
-* [**GameFiles/**](./GameFiles): Plugins, scripts and assets shipped with the mod.
-* [**Libraries/**](./Libraries): Networking, hooking, reverse-engineering and UI libraries (git submodules).
-* [**Tools/**](./Tools): Reverse-engineering and address scripts.
+## Credits and licensing
 
-## License
-[![GNU GPLv3 Image](https://www.gnu.org/graphics/gplv3-127x51.png)](http://www.gnu.org/licenses/gpl-3.0.en.html)
-
-TiltedEvolution is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
+Everbound is an independent continuation based on [TiltedEvolution](https://github.com/tiltedphoques/TiltedEvolution), created by the Skyrim Together / Tilted Phoques team and contributors. Preserve upstream copyright notices, commit history, license and third-party notices. The upstream project is GPL-3.0-or-later; distributed derivative code must comply with that license. See [attribution and licensing](docs/ATTRIBUTION.md). Skyrim and related marks belong to their respective owners. No affiliation or endorsement by Bethesda or the upstream team is implied.
