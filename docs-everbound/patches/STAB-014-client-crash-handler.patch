@@ -1,0 +1,176 @@
+diff --git a/Code/client/CrashHandler.cpp b/Code/client/CrashHandler.cpp
+--- a/Code/client/CrashHandler.cpp
++++ b/Code/client/CrashHandler.cpp
+@@ -6,6 +6,7 @@
+ #include <filesystem>
+ #include <iomanip>
+ #include <iostream>
++#include <mutex>
+ #include <sstream>
+ #include <strsafe.h>
+ 
+@@ -28,7 +29,7 @@
+ 
+     // Serialize 
+     static std::mutex singleThreaded;
+-    const std::lock_guard lock{singleThreaded};
++    std::unique_lock lock{singleThreaded};
+ 
+     // Check for severe, not continuable and not software-originated exception
+     if (pExceptionInfo->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+@@ -48,56 +49,54 @@
+ #endif
+         if (bMiniDump)
+         {
+-            HANDLE hDumpFile = NULL;
+             try
+             {
+-                MINIDUMP_EXCEPTION_INFORMATION M;
+-                char dumpPath[MAX_PATH];
++                wchar_t dumpPath[MAX_PATH];
++                const DWORD cPathLength = GetModuleFileNameW(nullptr, dumpPath, MAX_PATH);
++                if (cPathLength == 0 || cPathLength >= MAX_PATH)
++                {
++                    spdlog::error(__FUNCTION__ ": unable to locate the dump directory.");
++                }
++                else
++                {
++                    const DWORD cProcessId = GetCurrentProcessId();
++                    std::ostringstream name;
++                    name << "crash_" << SerializeTimePoint(std::chrono::system_clock::now(), "UTC_%Y-%m-%d_%H-%M-%S")
++                         << '_' << cProcessId << ".dmp";
+ 
+-                M.ThreadId = GetCurrentThreadId();
+-                M.ExceptionPointers = pExceptionInfo;
+-                M.ClientPointers = 0;
+-
+-                std::ostringstream oss;
+-                oss << "crash_" << SerializeTimePoint(std::chrono::system_clock::now(), "UTC_%Y-%m-%d_%H-%M-%S")
+-                    << ".dmp";
+-
+-                GetModuleFileNameA(NULL, dumpPath, sizeof(dumpPath));
+-                std::filesystem::path modulePath(dumpPath);
+-                auto subPath = modulePath.parent_path();
+-
+-                CrashHandler::RemovePreviousDump(subPath);
+-
+-                subPath /= oss.str();
+-
+-                hDumpFile = CreateFileA(subPath.string().c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+-                                        FILE_ATTRIBUTE_NORMAL, NULL);
+-
+-                // baseline settings from https://stackoverflow.com/a/63123214/5273909
+-                auto dumpSettings = MiniDumpWithDataSegs | MiniDumpWithProcessThreadData | MiniDumpWithHandleData |
+-                                    MiniDumpWithThreadInfo |
+-                                    /*
+-                                    //MiniDumpWithPrivateReadWriteMemory | // this one gens bad dump
+-                                    MiniDumpWithUnloadedModules |
+-                                    MiniDumpWithFullMemoryInfo |
+-                                    MiniDumpWithTokenInformation |
+-                                    MiniDumpWithPrivateWriteCopyMemory |
+-                                    */
+-                                    0;
+-
+-                MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), hDumpFile, (MINIDUMP_TYPE)dumpSettings,
+-                                  (pExceptionInfo) ? &M : NULL, NULL, NULL);
++                    const auto cDumpPath = std::filesystem::path(dumpPath).parent_path() / name.str();
++                    const HANDLE cDumpFile = CreateFileW(cDumpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
++                                                         FILE_ATTRIBUTE_NORMAL, nullptr);
++                    if (cDumpFile == INVALID_HANDLE_VALUE)
++                    {
++                        const DWORD cError = GetLastError();
++                        spdlog::error(__FUNCTION__ ": CreateFileW failed ({:#x}).", cError);
++                    }
++                    else
++                    {
++                        MINIDUMP_EXCEPTION_INFORMATION exceptionInfo{GetCurrentThreadId(), pExceptionInfo, FALSE};
++                        const auto cDumpType = static_cast<MINIDUMP_TYPE>(
++                            MiniDumpWithDataSegs | MiniDumpWithProcessThreadData | MiniDumpWithHandleData | MiniDumpWithThreadInfo);
++                        const BOOL cWritten = MiniDumpWriteDump(GetCurrentProcess(), cProcessId, cDumpFile, cDumpType,
++                                                               &exceptionInfo, nullptr, nullptr);
++                        const DWORD cError = cWritten ? ERROR_SUCCESS : GetLastError();
++                        CloseHandle(cDumpFile);
++                        if (cWritten)
++                        {
++                            spdlog::critical(__FUNCTION__ ": coredump created -> flush logs.");
++                            CrashHandler::RemovePreviousDump(cDumpPath);
++                        }
++                        else
++                        {
++                            DeleteFileW(cDumpPath.c_str());
++                            spdlog::error(__FUNCTION__ ": MiniDumpWriteDump failed ({:#x}).", cError);
++                        }
++                    }
++                }
+             }
+             catch (...) // Mini-dump is best effort only.
+             {
+-            }
+-
+-            if (!hDumpFile)
+-                spdlog::critical(__FUNCTION__ ": coredump may have failed.");
+-            else
+-            {
+-                CloseHandle(hDumpFile);
+-                spdlog::critical(__FUNCTION__ ": coredump created -> flush logs.");
++                spdlog::error(__FUNCTION__ ": exception while handling the minidump.");
+             }
+         }
+ 
+@@ -111,14 +110,15 @@
+         // from when STR started up, invoke it here.
+         LPTOP_LEVEL_EXCEPTION_FILTER pCurrentUnhandledExceptionFilter = SetUnhandledExceptionFilter(CrashHandler::GetOriginalUnhandledExceptionFilter());
+         SetUnhandledExceptionFilter(pCurrentUnhandledExceptionFilter);
+-        if (pCurrentUnhandledExceptionFilter != CrashHandler::GetOriginalUnhandledExceptionFilter())
++        if (pCurrentUnhandledExceptionFilter &&
++            pCurrentUnhandledExceptionFilter != CrashHandler::GetOriginalUnhandledExceptionFilter())
+         {
+             spdlog::critical(__FUNCTION__ ": UnhandledExceptionFilter() workaround triggered.");
+ 
+-            singleThreaded.unlock();        // Might reenter, but is safe at this point.
++            lock.unlock(); // The external filter can reenter this handler.
+             if ((*pCurrentUnhandledExceptionFilter)(pExceptionInfo) == EXCEPTION_CONTINUE_EXECUTION)
+                 retval = EXCEPTION_CONTINUE_EXECUTION;
+-            singleThreaded.lock();
++            lock.lock();
+         }
+ 
+         spdlog::shutdown();
+@@ -143,13 +143,19 @@
+ {
+ }
+ 
+-void CrashHandler::RemovePreviousDump(std::filesystem::path path)
++void CrashHandler::RemovePreviousDump(const std::filesystem::path& acCurrentDump)
+ {
+-    for (auto& entry : std::filesystem::directory_iterator(path))
++    std::error_code iterationError;
++    auto it = std::filesystem::directory_iterator(acCurrentDump.parent_path(), iterationError);
++    const std::filesystem::directory_iterator cEnd;
++    for (; !iterationError && it != cEnd; it.increment(iterationError))
+     {
+-        if (entry.path().string().find("crash") != std::string::npos)
+-        {
+-            DeleteFileA(entry.path().string().c_str());
+-        }
++        const auto& cPath = it->path();
++        if (cPath == acCurrentDump || !cPath.filename().native().starts_with(L"crash_") || cPath.extension() != L".dmp")
++            continue;
++
++        std::error_code entryError;
++        if (std::filesystem::is_regular_file(it->symlink_status(entryError)))
++            DeleteFileW(cPath.c_str());
+     }
+ }
+diff --git a/Code/client/CrashHandler.h b/Code/client/CrashHandler.h
+--- a/Code/client/CrashHandler.h
++++ b/Code/client/CrashHandler.h
+@@ -9,7 +9,7 @@
+     CrashHandler();
+     ~CrashHandler();
+ 
+-    static void RemovePreviousDump(std::filesystem::path path);
++    static void RemovePreviousDump(const std::filesystem::path& acCurrentDump);
+     static inline LPTOP_LEVEL_EXCEPTION_FILTER GetOriginalUnhandledExceptionFilter()
+     {
+         return m_pUnhandled;

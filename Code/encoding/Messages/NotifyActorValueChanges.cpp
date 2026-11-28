@@ -1,4 +1,5 @@
 #include <Messages/NotifyActorValueChanges.h>
+#include <ReadCount.h>
 
 void NotifyActorValueChanges::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -20,8 +21,8 @@ void NotifyActorValueChanges::DeserializeRaw(TiltedPhoques::Buffer::Reader& aRea
     Id = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
     OwnershipEpoch = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
 
-    const auto count = Serialization::ReadVarInt(aReader);
-    for (int i = 0; i < count; i++)
+    const auto count = ReadBoundedCount(aReader);
+    for (uint32_t i = 0; i < count; i++)
     {
         auto key = Serialization::ReadVarInt(aReader);
         auto value = Serialization::ReadFloat(aReader);

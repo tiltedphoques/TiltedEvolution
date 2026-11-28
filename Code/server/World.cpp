@@ -43,7 +43,7 @@ World::World()
     m_recordCollection = loader.BuildRecordCollection();
     for (const auto& it : loader.GetLoadOrder())
     {
-        ctx().emplace<ModsComponent>().AddServerMod(it);
+        ctx().at<ModsComponent>().AddServerMod(it);
     }
 
     // late initialize the ScriptService to ensure all components are valid

@@ -74,6 +74,16 @@ TiltedOnlineApp::TiltedOnlineApp()
     logger->set_pattern("%^[%Y-%m-%d %H:%M:%S.%e] [%l] [tid %t] %$ %v");
     spdlog::flush_every(std::chrono::seconds(1));
     set_default_logger(logger);
+
+    // STAB-019: TP_CLIENT_LOG_LEVEL=trace|debug|info|warn|error lets the TestLab/support enable debug lines (such as
+    // the structured actor_lifecycle records) without a rebuild. Unset or invalid keeps the default (info).
+    char levelName[16]{};
+    if (GetEnvironmentVariableA("TP_CLIENT_LOG_LEVEL", levelName, sizeof(levelName)) > 0 && levelName[0] != '\0')
+    {
+        const auto cLevel = spdlog::level::from_str(levelName);
+        if (cLevel != spdlog::level::off || std::string_view(levelName) == "off")
+            logger->set_level(cLevel);
+    }
 }
 
 TiltedOnlineApp::~TiltedOnlineApp() = default;

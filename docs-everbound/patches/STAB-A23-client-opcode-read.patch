@@ -1,0 +1,16 @@
+diff --git a/Code/encoding/Messages/ClientMessageFactory.cpp b/Code/encoding/Messages/ClientMessageFactory.cpp
+--- a/Code/encoding/Messages/ClientMessageFactory.cpp
++++ b/Code/encoding/Messages/ClientMessageFactory.cpp
+@@ -31,10 +31,8 @@
+ 
+ UniquePtr<ClientMessage> ClientMessageFactory::Extract(TiltedPhoques::Buffer::Reader& aReader) const noexcept
+ {
+-    uint64_t data;
+-    aReader.ReadBits(data, sizeof(ClientOpcode) * 8);
+-
+-    if (data >= kClientOpcodeMax) [[unlikely]]
++    uint64_t data = 0;
++    if (!aReader.ReadBits(data, sizeof(ClientOpcode) * 8) || data >= kClientOpcodeMax) [[unlikely]]
+         return {nullptr};
+ 
+     const auto opcode = static_cast<ClientOpcode>(data);

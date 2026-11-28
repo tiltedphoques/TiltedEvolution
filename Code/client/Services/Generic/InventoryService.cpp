@@ -182,7 +182,12 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
         ScopedInventoryOverride _;
 
         if (acMessage.Drop)
-            pActor->DropOrPickUpObject(acMessage.Item, nullptr, nullptr);
+        {
+            if (pActor->parentCell && pActor->GetNiNode())
+                pActor->DropOrPickUpObject(acMessage.Item, nullptr, nullptr);
+            else
+                pActor->AddOrRemoveItem(acMessage.Item);
+        }
         else
             pActor->AddOrRemoveItem(acMessage.Item);
 
@@ -307,6 +312,9 @@ void InventoryService::RunWeaponStateUpdates() noexcept
     {
         const auto& formIdComponent = view.get<FormIdComponent>(entity);
         Actor* const pActor = Cast<Actor>(TESForm::GetById(formIdComponent.Id));
+        if (!pActor)
+            continue;
+
         auto& localComponent = view.get<LocalComponent>(entity);
 
         bool isWeaponDrawn = pActor->actorState.IsWeaponDrawn();

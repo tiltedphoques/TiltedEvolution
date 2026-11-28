@@ -250,15 +250,21 @@ entt::entity ObjectService::CreateObjectEntity(const uint32_t acFormId, const ui
 
 void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
 {
+    TESObjectREFR* pObject = Cast<TESObjectREFR>(TESForm::GetById(acEvent.ObjectFormId));
+    Actor* pActivator = Cast<Actor>(TESForm::GetById(acEvent.ActivatorFormId));
+    if (!pObject || !pActivator)
+        return;
+
     if (acEvent.ActivateFlag)
     {
-        acEvent.pObject->Activate(acEvent.pActivator, acEvent.Unk1, acEvent.pObjectToGet, acEvent.Count, acEvent.DefaultProcessing);
+        TESBoundObject* pObjectToGet = acEvent.ObjectToGetFormId != 0 ? Cast<TESBoundObject>(TESForm::GetById(acEvent.ObjectToGetFormId)) : nullptr;
+        pObject->Activate(pActivator, acEvent.Unk1, pObjectToGet, acEvent.Count, acEvent.DefaultProcessing);
     }
 
     if (!m_transport.IsConnected())
         return;
 
-    if (Lock* pLock = acEvent.pObject->GetLock())
+    if (Lock* pLock = pObject->GetLock())
     {
         if (pLock->flags & 0xFF)
             return;
@@ -266,16 +272,16 @@ void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
 
     ActivateRequest request;
 
-    if (!m_world.GetModSystem().GetServerModId(acEvent.pObject->formID, request.Id))
+    if (!m_world.GetModSystem().GetServerModId(pObject->formID, request.Id))
     {
-        spdlog::error("Server form id not found for object form id {:X}", acEvent.pObject->formID);
+        spdlog::error("Server form id not found for object form id {:X}", pObject->formID);
         return;
     }
 
-    TESObjectCELL* pCell = acEvent.pObject->GetParentCellEx();
+    TESObjectCELL* pCell = pObject->GetParentCellEx();
     if (!pCell)
     {
-        spdlog::error("Activated object has no parent cell: {:X}", acEvent.pObject->formID);
+        spdlog::error("Activated object has no parent cell: {:X}", pObject->formID);
         return;
     }
 
@@ -286,7 +292,7 @@ void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
     }
 
     auto view = m_world.view<FormIdComponent>();
-    const auto pEntity = std::find_if(std::begin(view), std::end(view), [id = acEvent.pActivator->formID, view](entt::entity entity) { return view.get<FormIdComponent>(entity).Id == id; });
+    const auto pEntity = std::find_if(std::begin(view), std::end(view), [id = pActivator->formID, view](entt::entity entity) { return view.get<FormIdComponent>(entity).Id == id; });
 
     if (pEntity == std::end(view))
     {
@@ -353,6 +359,8 @@ void ObjectService::OnLockChange(const LockChangeEvent& acEvent) noexcept
     }
 
     const auto* const pObject = Cast<TESObjectREFR>(TESForm::GetById(acEvent.FormId));
+    if (!pObject)
+        return;
 
     TESObjectCELL* pCell = pObject->GetParentCellEx();
     if (!pCell)
@@ -414,6 +422,9 @@ void ObjectService::OnLockChangeNotify(const NotifyLockChange& acMessage) noexce
 
 void ObjectService::OnScriptAnimationEvent(const ScriptAnimationEvent& acEvent) noexcept
 {
+    if (!m_transport.IsConnected())
+        return;
+
     ScriptAnimationRequest request{};
     request.FormID = acEvent.FormID;
     request.Animation = acEvent.Animation;

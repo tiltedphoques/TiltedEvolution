@@ -311,7 +311,7 @@ void CharacterService::OnOwnershipTransferRequest(const PacketEvent<RequestOwner
     if (message.Reason == OwnershipReleaseReason::Relinquish)
         ownerComponent.InvalidOwners.clear();
 
-    ownerComponent.InvalidOwners.push_back(acMessage.pPlayer);
+    ownerComponent.InvalidOwners.push_back(acMessage.pPlayer->GetId());
 
     TransferToNextOwner(cEntity, OwnershipTransferReason::Relinquish);
 }
@@ -531,6 +531,11 @@ void CharacterService::OnNewPackageRequest(const PacketEvent<NewPackageRequest>&
     notify.PackageId = message.PackageId;
 
     const entt::entity cEntity = static_cast<entt::entity>(message.ActorId);
+    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
+    const auto it = ownerView.find(cEntity);
+    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
+        return;
+
     if (!GameServer::Get()->SendToPlayersInRange(notify, cEntity, acMessage.GetSender()))
         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
 }
@@ -598,6 +603,11 @@ void CharacterService::OnDialogueRequest(const PacketEvent<DialogueRequest>& acM
     notify.ScenePhase = message.ScenePhase;
 
     const entt::entity cEntity = static_cast<entt::entity>(message.ServerId);
+    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
+    const auto it = ownerView.find(cEntity);
+    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
+        return;
+
     if (!GameServer::Get()->SendToPlayersInRange(notify, cEntity, acMessage.GetSender()))
         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
 }
@@ -613,6 +623,11 @@ void CharacterService::OnSubtitleRequest(const PacketEvent<SubtitleRequest>& acM
     notify.ScenePhase = message.ScenePhase;
 
     const entt::entity cEntity = static_cast<entt::entity>(message.ServerId);
+    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
+    const auto it = ownerView.find(cEntity);
+    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
+        return;
+
     if (!GameServer::Get()->SendToPlayersInRange(notify, cEntity, acMessage.GetSender()))
         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
 }
@@ -624,9 +639,15 @@ void CharacterService::CreateCharacter(const PacketEvent<AssignCharacterRequest>
     const auto gameId = message.ReferenceId;
     const auto baseId = message.FormId;
 
-    const auto cEntity = m_world.create();
     const auto isTemporary = gameId.ModId == std::numeric_limits<uint32_t>::max();
     const auto isPlayer = (gameId.ModId == 0 && gameId.BaseId == 0x14);
+    if (isPlayer && acMessage.pPlayer->GetCharacter().has_value())
+    {
+        spdlog::warn("Player {:X} sent duplicate player AssignCharacterRequest", acMessage.pPlayer->GetId());
+        return;
+    }
+
+    const auto cEntity = m_world.create();
     const auto isCustom = isPlayer || isTemporary;
 
     // For player characters and temporary forms
@@ -891,7 +912,7 @@ void CharacterService::TransferToNextOwner(const entt::entity aEntity, const Own
         if (pPlayer == ownerComponent.GetOwner())
             continue;
 
-        if (std::find(ownerComponent.InvalidOwners.begin(), ownerComponent.InvalidOwners.end(), pPlayer) != ownerComponent.InvalidOwners.end())
+        if (std::find(ownerComponent.InvalidOwners.begin(), ownerComponent.InvalidOwners.end(), pPlayer->GetId()) != ownerComponent.InvalidOwners.end())
             continue;
 
         if (!pPlayer->GetCellComponent().IsInRange(cellIdComponent, characterComponent.IsDragon()))

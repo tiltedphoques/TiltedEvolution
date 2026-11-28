@@ -66,3 +66,17 @@ Main story is mandatory for v1.0; Companions, College of Winterhold, Thieves Gui
 ## Evidence record
 
 Use [QA report template](qa/REPORT_TEMPLATE.md). Test status: NOT RUN, PASS, FAIL, BLOCKED or NOT APPLICABLE (with reason). CI green alone cannot certify in-game behavior.
+
+## Skyrim-independent unit tests (current state)
+
+Run from a built tree with `Tools/Scripts/run-unit-tests.ps1` (does not build). Results recorded on the `v1.8.4` baseline plus Everbound changes, toolset 14.44, `releasedbg` (see `docs/PROGRESS.md`, `docs/BASELINE.md`):
+
+| Test | Expected | Reason when failing |
+| --- | --- | --- |
+| `TPTests` | pass | n/a |
+| `Console_Tests` | pass | n/a |
+| `Resources_Tests` | pass | n/a |
+| `ESLoader_Tests` | **known fail** | needs a Skyrim `Data\` directory plus `loadorder.txt` next to the binary (`Code/components/es_loader/ESLoaderTest.cpp`) |
+| `TiltedReverse_Tests` | **known fail** | loads `DLL.dll`/`DLL_r.dll`, which is not built, and calls `GetProcAddress` without a null check (access violation) |
+
+The script never hides a state change: a known-fail test that starts passing exits with code 2. Known failures are not fixed; do not describe them as passing. No workflow result from GitHub-hosted CI exists yet.

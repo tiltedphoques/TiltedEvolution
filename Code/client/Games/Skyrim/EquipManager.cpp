@@ -44,7 +44,7 @@ struct ShoutEquipData
     void* pUnk1;
     bool bUnk2;
 };
-static_assert(sizeof(MagicEquipData) == 0x10);
+static_assert(sizeof(ShoutEquipData) == 0x10);
 
 namespace
 {
@@ -161,9 +161,10 @@ void* TP_MAKE_THISCALL(EquipHook, EquipManager, Actor* apActor, TESForm* apItem,
         return nullptr;
 
     const auto pExtension = apActor->GetExtension();
-    if (pExtension->IsRemote())
+    if (pExtension && pExtension->IsRemote())
     {
-        spdlog::debug("Actor[{:X}]::Equip(), item form id: {:X}", apActor->formID, apItem->formID);
+        if (apItem)
+            spdlog::debug("Actor[{:X}]::Equip(), item form id: {:X}", apActor->formID, apItem->formID);
         if (!ScopedEquipOverride::IsOverriden())
             return nullptr;
     }
@@ -171,7 +172,7 @@ void* TP_MAKE_THISCALL(EquipHook, EquipManager, Actor* apActor, TESForm* apItem,
     // Consumables are "equipped" as well. We don't want this to sync, for several reasons.
     // The right hand item on the server would be overridden by the consumable.
     // Furthermore, the equip action on the other clients would doubly subtract the consumables.
-    if (pExtension->IsLocal() && !apItem->IsConsumable() && !apData->bQueueEquip)
+    if (pExtension && pExtension->IsLocal() && apItem && apData && !apItem->IsConsumable() && !apData->bQueueEquip)
     {
         EquipmentChangeEvent evt{};
         evt.ActorId = apActor->formID;
@@ -194,16 +195,17 @@ void* TP_MAKE_THISCALL(UnEquipHook, EquipManager, Actor* apActor, TESForm* apIte
         return nullptr;
 
     const auto pExtension = apActor->GetExtension();
-    if (pExtension->IsRemote())
+    if (pExtension && pExtension->IsRemote())
     {
-        spdlog::debug("Actor[{:X}]::Unequip(), item form id: {:X}, IsOverridden, equip: {}, inventory: {}", apActor->formID, apItem->formID, ScopedEquipOverride::IsOverriden(), ScopedInventoryOverride::IsOverriden());
+        if (apItem)
+            spdlog::debug("Actor[{:X}]::Unequip(), item form id: {:X}, IsOverridden, equip: {}, inventory: {}", apActor->formID, apItem->formID, ScopedEquipOverride::IsOverriden(), ScopedInventoryOverride::IsOverriden());
         // The ScopedInventoryOverride check is here to allow the item to be unequipped if it is removed
         // Without this check, the game will not accept null as a return, and it'll keep trying to unequip infinitely
         if (!ScopedEquipOverride::IsOverriden() && !ScopedInventoryOverride::IsOverriden())
             return nullptr;
     }
 
-    if (pExtension->IsLocal() && !ScopedUnequipOverride::IsOverriden() && !apData->bQueueEquip)
+    if (pExtension && pExtension->IsLocal() && apItem && apData && !ScopedUnequipOverride::IsOverriden() && !apData->bQueueEquip)
     {
         EquipmentChangeEvent evt{};
         evt.ActorId = apActor->formID;
@@ -227,15 +229,15 @@ void* TP_MAKE_THISCALL(EquipSpellHook, EquipManager, Actor* apActor, TESForm* ap
         return nullptr;
 
     const auto pExtension = apActor->GetExtension();
-    if (pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
+    if (pExtension && pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
         return nullptr;
 
-    if (pExtension->IsLocal() && !apData->bQueueEquip)
+    if (pExtension && pExtension->IsLocal() && apSpell && apData && !apData->bQueueEquip)
     {
         EquipmentChangeEvent evt{};
         evt.ActorId = apActor->formID;
         evt.ItemId = apSpell->formID;
-        evt.EquipSlotId = apData->pEquipSlot->formID;
+        evt.EquipSlotId = apData->pEquipSlot ? apData->pEquipSlot->formID : 0;
         evt.IsSpell = true;
 
         QueueEquipmentChange(apActor, std::move(evt));
@@ -252,15 +254,15 @@ void* TP_MAKE_THISCALL(UnEquipSpellHook, EquipManager, Actor* apActor, TESForm* 
         return nullptr;
 
     const auto pExtension = apActor->GetExtension();
-    if (pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
+    if (pExtension && pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
         return nullptr;
 
-    if (pExtension->IsLocal() && !ScopedUnequipOverride::IsOverriden() && !apData->bQueueEquip)
+    if (pExtension && pExtension->IsLocal() && apSpell && apData && !ScopedUnequipOverride::IsOverriden() && !apData->bQueueEquip)
     {
         EquipmentChangeEvent evt{};
         evt.ActorId = apActor->formID;
         evt.ItemId = apSpell->formID;
-        evt.EquipSlotId = apData->pEquipSlot->formID;
+        evt.EquipSlotId = apData->pEquipSlot ? apData->pEquipSlot->formID : 0;
         evt.Unequip = true;
         evt.IsSpell = true;
 
@@ -276,11 +278,11 @@ void* TP_MAKE_THISCALL(EquipShoutHook, EquipManager, Actor* apActor, TESForm* ap
         return nullptr;
 
     const auto pExtension = apActor->GetExtension();
-    if (pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
+    if (pExtension && pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
         return nullptr;
 
     // TODO: queue check?
-    if (pExtension->IsLocal())
+    if (pExtension && pExtension->IsLocal() && apShout)
     {
         EquipmentChangeEvent evt{};
         evt.ActorId = apActor->formID;
@@ -301,11 +303,11 @@ void* TP_MAKE_THISCALL(UnEquipShoutHook, EquipManager, Actor* apActor, TESForm* 
         return nullptr;
 
     const auto pExtension = apActor->GetExtension();
-    if (pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
+    if (pExtension && pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
         return nullptr;
 
     // TODO: queue check?
-    if (pExtension->IsLocal() && !ScopedUnequipOverride::IsOverriden())
+    if (pExtension && pExtension->IsLocal() && apShout && !ScopedUnequipOverride::IsOverriden())
     {
         EquipmentChangeEvent evt{};
         evt.ActorId = apActor->formID;

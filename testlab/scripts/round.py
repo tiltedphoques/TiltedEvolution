@@ -33,6 +33,8 @@ def main() -> int:
     ap.add_argument("--no-misc-quests", action="store_true", help="leave bEnableMiscQuestSync at its default (false)")
     ap.add_argument("--no-calendar", action="store_true", help="leave bSyncPlayerCalendar at its default (false)")
     ap.add_argument("--log-level", default="debug")
+    ap.add_argument("--server-build", type=Path, help="dir with SkyrimTogetherServer.exe + STServer.dll (default: current build)")
+    ap.add_argument("--client-logs", type=Path, default=CLIENT_LOGS, help="client bin/logs dir to scan")
     a = ap.parse_args()
 
     gameplay = {"bAutoPartyJoin": "true", "bEnableItemDrops": str(a.item_drops).lower()}
@@ -46,7 +48,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     stop_file = out / "STOP"
     stop_file.unlink(missing_ok=True)
-    srv = DedicatedServer(out / "server", extra=settings)
+    srv = DedicatedServer(out / "server", extra=settings, build_dir=a.server_build)
     srv.port, srv.password = a.port, ""
     t_wall = time.time()
     startup = srv.start()
@@ -86,7 +88,7 @@ def main() -> int:
     since = time.strftime("%H:%M:%S", time.localtime(t_wall))
     scans = {}
     for label, name in (("A", "tp_client.log"), ("B", "tp_client_instance_2.log")):
-        f = CLIENT_LOGS / name
+        f = a.client_logs / name
         if f.exists():
             scans[label] = logscan.scan(f, date=time.strftime("%Y-%m-%d", time.localtime(t_wall)), since=since)
     (out / "logscan.md").write_text(logscan.to_markdown(scans), "utf-8")

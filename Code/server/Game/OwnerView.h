@@ -12,14 +12,13 @@ template <class... T> struct OwnerView
             , m_end{aEnd}
             , m_view{aView}
         {
+            SkipOtherOwners();
         }
 
         iterator& operator++()
         {
-            do
-            {
-                m_itor++;
-            } while (m_itor != m_end && m_view.template get<OwnerComponent>(*m_itor).GetOwner() != m_pPlayer);
+            ++m_itor;
+            SkipOtherOwners();
 
             return *this;
         }
@@ -35,6 +34,12 @@ template <class... T> struct OwnerView
         [[nodiscard]] decltype(auto) operator*() const { return m_itor.operator*(); }
 
     private:
+        void SkipOtherOwners()
+        {
+            while (m_itor != m_end && m_view.template get<OwnerComponent>(*m_itor).GetOwner() != m_pPlayer)
+                ++m_itor;
+        }
+
         Player* m_pPlayer;
         typename TView::iterator m_itor;
         typename TView::iterator m_end;

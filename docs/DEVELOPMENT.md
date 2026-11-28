@@ -2,7 +2,9 @@
 
 ## Prerequisites
 
-Use a Windows x64 development machine with Visual Studio 2022 (C++ desktop and game workloads), Git, xmake, Node.js and pnpm. Use the upstream-supported Steam game runtime and matching Address Library for SKSE Plugins. Check dependency versions against the pinned tree and lockfiles; record actual versions in the baseline report. Avoid spaces in the checkout path. Do not distribute game files. A Linux server build is a separate validation target.
+Use a Windows x64 development machine with Visual Studio (C++ desktop and game workloads) providing the **MSVC v143 toolset 14.44** (VS 2022 17.14, or a newer VS with that toolset installed), Git, xmake, and Node.js 20 with pnpm 9 for the UI. The current runtime target is **Skyrim SE 1.7.104** (`--skyrim_version=latest`, see `docs/COMPATIBILITY.md`; 1.6.1170 compiles but is not validated) with the matching Address Library for SKSE Plugins.
+
+Verified toolchain pins for `v1.8.4` (see `docs/BASELINE.md`, `docs-everbound/EVB-002-build-baseline.md`): toolset 14.44 is required because the default VS 2026 toolset 14.52 fails with `C2127` in `Code/immersive_launcher/loader/MemoryLayout.cpp(35)`; the UI lockfile is v6, so Node 20.20.2 + pnpm 9.15.9 work and pnpm 12 / Node 24 fail with `ERR_PNPM_BROKEN_LOCKFILE`. Check dependency versions against the pinned tree and lockfiles; record actual versions in the baseline report. Avoid spaces in the checkout path. Do not distribute game files. A Linux server build is a separate validation target.
 
 ## Clone and pin
 
@@ -28,13 +30,13 @@ The full SHA must be recorded and checked against upstream's published tag (abbr
 From a suitable VS developer shell at repository root:
 
 ```bash
-xmake config -m releasedbg
+xmake config -m releasedbg --skyrim_version=latest --vs_toolset=14.44
 xmake project -k vsxmake
 xmake -y
 xmake install -o distrib
 ```
 
-Use `releasedbg` for the injected client. Upstream warns that `debug` mode is server-only. For local debugging, copy installed files from `distrib/bin` into `build/windows/x64/releasedbg` as needed. Verify output paths against the checked-out build files; do not assume a fork rename changes executable names.
+Use `releasedbg` for the injected client. Pass `--vs_toolset=14.44` on a machine whose default toolset is newer; after changing toolset, clear the xmake package cache, because packages built with another toolset can fail to link (`LNK2019 __std_rotate` was observed). Upstream warns that `debug` mode is server-only. For local debugging, copy installed files from `distrib/bin` into `build/windows/x64/releasedbg` as needed. Verify output paths against the checked-out build files; do not assume a fork rename changes executable names.
 
 ```bash
 cd Code/skyrim_ui
@@ -42,7 +44,7 @@ pnpm install
 pnpm deploy:develop
 ```
 
-Copy `dist/UI` to the runtime output folder (or create a development symlink). Prefer the checked-in lockfile and use a frozen install once verified compatible. For production UI, upstream documents `pnpm deploy:production`. Regenerate VS projects after upstream merges that change the build.
+Use Node 20.20.2 and pnpm 9.15.9 here. Build the UI **before** `xmake install` for a distributable package: `xmake install` copies `Code/skyrim_ui/dist/UI` to `<install dir>/bin/UI` when it exists (STAB-021; reported working in a manual check, see `docs-everbound/STAB-STATUS.md`) and prints a warning when it does not. When running from `build/windows/x64/releasedbg`, copy `dist/UI` there yourself (or create a development symlink); the game loads `<exe dir>\UI\index.html`. Prefer the checked-in lockfile and use a frozen install once verified compatible. For production UI, upstream documents `pnpm deploy:production`. Regenerate VS projects after upstream merges that change the build.
 
 ## Smoke test
 
@@ -53,7 +55,7 @@ Copy `dist/UI` to the runtime output folder (or create a development symlink). P
 
 ## Tests and CI
 
-Inspect `xmake.lua`, `Code/tests`, existing `.github/workflows` and any test targets in the pinned tree. Record the actual test invocation in the first CI implementation rather than invent target names. Build and run supported tests on each PR; use licensed game instances for manual/integration tests outside public CI. Linux server CI must be verified separately; use upstream Docker/build scripts as starting points and pin toolchain/images.
+Skyrim-independent unit tests are built by `xmake -y` and run with `powershell -File Tools/Scripts/run-unit-tests.ps1` from a built tree (default `build\windows\x64\releasedbg`). `TPTests`, `Console_Tests` and `Resources_Tests` must pass; `ESLoader_Tests` and `TiltedReverse_Tests` are listed known failures (see `docs/TESTING.md`). Exit code 0 = as expected, 1 = a required test failed or is missing, 2 = a known failure now passes. Execution on GitHub-hosted CI has **not** been verified. Build and run supported tests on each PR; use licensed game instances for manual/integration tests outside public CI. Linux server CI must be verified separately; use upstream Docker/build scripts as starting points and pin toolchain/images.
 
 ## Upstream integration
 

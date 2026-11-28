@@ -131,7 +131,8 @@ void WeatherService::OnWeatherChange(const NotifyWeatherChange& acMessage) noexc
         return;
     }
 
-    Sky::Get()->ForceWeather(pWeather);
+    if (Sky* pSky = Sky::Get())
+        pSky->ForceWeather(pWeather);
 
     m_cachedWeatherId = weatherId;
 }
@@ -185,7 +186,10 @@ void WeatherService::RunWeatherUpdates(const double acDelta) noexcept
 void WeatherService::ToggleGameWeatherSystem(bool aToggle) noexcept
 {
     if (aToggle)
-        Sky::Get()->ReleaseWeatherOverride();
+    {
+        if (Sky* pSky = Sky::Get())
+            pSky->ReleaseWeatherOverride();
+    }
     else
         m_transport.Send(RequestCurrentWeather());
 
@@ -205,5 +209,6 @@ void WeatherService::SetCachedWeather() noexcept
         return;
     }
 
-    Sky::Get()->ForceWeather(pWeather);
+    if (Sky* pSky = Sky::Get())
+        pSky->ForceWeather(pWeather);
 }

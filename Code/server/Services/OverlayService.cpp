@@ -61,7 +61,12 @@ void sendPlayerMessage(const ChatMessageType acType, const String acContent, Pla
 
 void OverlayService::HandleChatMessage(const PacketEvent<SendChatMessageRequest>& acMessage) const noexcept
 {
-    auto [canceled, reason] = m_world.GetScriptService().HandleChatMessage(*acMessage.pPlayer->GetCharacter(), acMessage.Packet.ChatMessage);
+    // A player that chats before its character is spawned has no entity yet; dereferencing the empty optional is UB.
+    const auto cCharacter = acMessage.pPlayer->GetCharacter();
+    if (!cCharacter)
+        return;
+
+    auto [canceled, reason] = m_world.GetScriptService().HandleChatMessage(*cCharacter, acMessage.Packet.ChatMessage);
     if (canceled)
         return;
 

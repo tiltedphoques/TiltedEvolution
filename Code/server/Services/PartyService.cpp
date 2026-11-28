@@ -79,14 +79,13 @@ void PartyService::OnUpdate(const UpdateEvent& acEvent) noexcept
     // Only expire once every 10 seconds
     m_nextInvitationExpire = cCurrentTick + 10000;
 
-    auto view = m_world.view<PartyComponent>();
-    for (auto entity : view)
+    for (Player* pPlayer : m_world.GetPlayerManager())
     {
-        auto& partyComponent = view.get<PartyComponent>(entity);
+        auto& partyComponent = pPlayer->GetParty();
         auto itor = std::begin(partyComponent.Invitations);
         while (itor != std::end(partyComponent.Invitations))
         {
-            if (itor->second < cCurrentTick)
+            if (itor->second <= cCurrentTick)
             {
                 itor = partyComponent.Invitations.erase(itor);
             }
@@ -182,17 +181,17 @@ void PartyService::OnPartyKick(const PacketEvent<PartyKickRequest>& acPacket) no
         return;
     }
 
-    auto& inviterPartyComponent = player->GetParty();
-    if (inviterPartyComponent.JoinedPartyId) // Ensure not in party
-    {
-        Party& party = m_parties[*inviterPartyComponent.JoinedPartyId];
-        if (party.LeaderPlayerId == player->GetId())
-        {
-            spdlog::debug("[PartyService]: Kicking player {} from party", pKick->GetId());
-            RemovePlayerFromParty(pKick);
-            BroadcastPlayerList(pKick);
-        }
-    }
+    const auto cPartyId = player->GetParty().JoinedPartyId;
+    if (!cPartyId || pKick->GetParty().JoinedPartyId != cPartyId)
+        return;
+
+    const auto* pParty = GetById(*cPartyId);
+    if (!pParty || pParty->LeaderPlayerId != player->GetId())
+        return;
+
+    spdlog::debug("[PartyService]: Kicking player {} from party", pKick->GetId());
+    RemovePlayerFromParty(pKick);
+    BroadcastPlayerList(pKick);
 }
 
 void PartyService::OnPlayerJoin(const PlayerJoinEvent& acEvent) noexcept
@@ -271,7 +270,7 @@ void PartyService::OnPartyInvite(const PacketEvent<PartyInviteRequest>& acPacket
 
         // Expire in 60 seconds
         const auto cExpiryTick = GameServer::Get()->GetTick() + 60000;
-        inviteePartyComponent.Invitations[pInviter] = cExpiryTick;
+        inviteePartyComponent.Invitations[pInviter->GetId()] = cExpiryTick;
 
         NotifyPartyInvite notification;
         notification.InviterId = pInviter->GetId();
@@ -297,9 +296,15 @@ void PartyService::OnPartyAcceptInvite(const PacketEvent<PartyAcceptInviteReques
         auto& inviterPartyComponent = pInviter->GetParty();
         auto& selfPartyComponent = pSelf->GetParty();
 
-        // Check if we have this invitation so people don't invite themselves
-        if (selfPartyComponent.Invitations.count(pInviter) == 0)
+        auto& invitations = selfPartyComponent.Invitations;
+        const auto inviteItor = invitations.find(pInviter->GetId());
+        if (inviteItor == std::end(invitations))
             return;
+        if (inviteItor->second <= GameServer::Get()->GetTick())
+        {
+            invitations.erase(inviteItor);
+            return;
+        }
 
         spdlog::debug("[PartyService]: Invite found, processing.");
         if (!inviterPartyComponent.JoinedPartyId) // Ensure inviter is in a party otherwise break
@@ -326,6 +331,7 @@ void PartyService::OnPartyAcceptInvite(const PacketEvent<PartyAcceptInviteReques
 
         party.Members.push_back(pSelf);
         selfPartyComponent.JoinedPartyId = partyId;
+        invitations.erase(inviteItor);
 
         spdlog::debug("[PartyService]: Added invitee to party, sending events");
         SendPartyJoinedEvent(party, pSelf);
@@ -340,6 +346,10 @@ void PartyService::OnPartyLeave(const PacketEvent<PartyLeaveRequest>& acPacket) 
 
 void PartyService::OnPlayerLeave(const PlayerLeaveEvent& acEvent) noexcept
 {
+    const uint32_t cLeavingPlayerId = acEvent.pPlayer->GetId();
+    for (Player* pPlayer : m_world.GetPlayerManager())
+        pPlayer->GetParty().Invitations.erase(cLeavingPlayerId);
+
     RemovePlayerFromParty(acEvent.pPlayer);
     BroadcastPlayerList(acEvent.pPlayer);
 }
@@ -353,10 +363,22 @@ void PartyService::RemovePlayerFromParty(Player* apPlayer) noexcept
     {
         auto id = *pPartyComponent->JoinedPartyId;
 
-        Party& party = m_parties[id];
-        auto& members = party.Members;
+        const auto partyItor = m_parties.find(id);
+        if (partyItor == std::end(m_parties))
+        {
+            pPartyComponent->JoinedPartyId.reset();
+            return;
+        }
 
-        members.erase(std::find(std::begin(members), std::end(members), apPlayer));
+        auto& party = partyItor.value(); // hopscotch maps expose mutable values via value()
+        auto& members = party.Members;
+        const auto memberItor = std::find(std::begin(members), std::end(members), apPlayer);
+        if (memberItor == std::end(members))
+        {
+            pPartyComponent->JoinedPartyId.reset();
+            return;
+        }
+        members.erase(memberItor);
 
         if (members.empty())
         {

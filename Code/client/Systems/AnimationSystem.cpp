@@ -22,6 +22,9 @@
 
 void AnimationSystem::Update(World& aWorld, Actor* apActor, RemoteAnimationComponent& aAnimationComponent, const uint64_t aTick) noexcept
 {
+    if (!apActor)
+        return;
+
     auto& actions = aAnimationComponent.TimePoints;
 
     const auto it = std::begin(actions);
@@ -46,6 +49,13 @@ void AnimationSystem::Update(World& aWorld, Actor* apActor, RemoteAnimationCompo
 
         const auto pAction = Cast<BGSAction>(TESForm::GetById(actionId));
         const auto pTarget = Cast<TESObjectREFR>(TESForm::GetById(targetId));
+
+        // STAB-027: record when a replayed action changes the remote actor's state flags (such as bleedout or knockdown)
+        // together with where the actor is, so a remote actor that sinks or spins in place can be correlated with the owner.
+        if (apActor->actorState.flags1 != first.State1 || apActor->actorState.flags2 != first.State2)
+            spdlog::debug("actor_lifecycle event=state_flags form={:X} flags1={:X}->{:X} flags2={:X}->{:X} action={} pos=({:.0f}, {:.0f}, {:.0f})", apActor->formID,
+                          apActor->actorState.flags1, first.State1, apActor->actorState.flags2, first.State2, first.EventName.c_str(), apActor->position.x, apActor->position.y,
+                          apActor->position.z);
 
         apActor->actorState.flags1 = first.State1;
         apActor->actorState.flags2 = first.State2;

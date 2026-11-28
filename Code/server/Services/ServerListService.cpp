@@ -5,7 +5,6 @@
 #include <Services/ServerListService.h>
 
 #include <console/Setting.h>
-#include <future>
 
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #include <httplib.h>
@@ -30,6 +29,15 @@ ServerListService::ServerListService(World& aWorld, entt::dispatcher& aDispatche
 
 void ServerListService::OnUpdate(const UpdateEvent& acEvent) noexcept
 {
+    if (m_announcement.valid() && m_announcement.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+        if (m_announcement.get())
+        {
+            GameServer::Get()->Kill();
+            return;
+        }
+    }
+
     if (m_nextAnnounce < std::chrono::steady_clock::now())
     {
         Announce();
@@ -54,24 +62,23 @@ void ServerListService::OnPlayerLeave(const PlayerLeaveEvent& acEvent) noexcept
 
 void ServerListService::Announce() noexcept
 {
-    std::thread([&]() {
-        auto* pServer = GameServer::Get();
-        auto pc = static_cast<uint16_t>(m_world.GetPlayerManager().Count());
+    if (m_announcement.valid())
+        return;
 
-        if (bAnnounceServer)
-            m_flags |= kIsPublic;
-        if (pServer->IsPasswordProtected())
-            m_flags |= kHasPassword;
+    const auto* pServer = GameServer::Get();
+    const auto& cInfo = pServer->GetInfo();
+    const auto cPlayerCount = static_cast<uint16_t>(m_world.GetPlayerManager().Count());
+    const bool cIsPublic = static_cast<bool>(bAnnounceServer);
+    const bool cHasPassword = pServer->IsPasswordProtected();
+    const int32 cFlags = (cIsPublic ? kIsPublic : 0) | (cHasPassword ? kHasPassword : 0);
 
-        const auto& cInfo = pServer->GetInfo();
-
-        PostAnnouncement(cInfo.name, cInfo.desc, cInfo.icon_url, pServer->GetPort(), cInfo.tick_rate, pc,
-                         uMaxPlayerCount.value_as<uint16_t>(), cInfo.tagList, bAnnounceServer,
-                         pServer->IsPasswordProtected(), m_flags);
-    }).detach();
+    m_announcement = std::async(std::launch::async, &ServerListService::PostAnnouncement,
+                                cInfo.name, cInfo.desc, cInfo.icon_url, pServer->GetPort(), cInfo.tick_rate,
+                                cPlayerCount, uMaxPlayerCount.value_as<uint16_t>(), cInfo.tagList,
+                                cIsPublic, cHasPassword, cFlags);
 }
 
-void ServerListService::PostAnnouncement(String acName, String acDesc, String acIconUrl, uint16_t aPort, uint16_t aTick,
+bool ServerListService::PostAnnouncement(String acName, String acDesc, String acIconUrl, uint16_t aPort, uint16_t aTick,
                                          uint16_t aPlayerCount, uint16_t aPlayerMaxCount, String acTagList,
                                          bool aPublic, bool aPassword, int32 aFlags) noexcept
 {
@@ -92,20 +99,21 @@ void ServerListService::PostAnnouncement(String acName, String acDesc, String ac
     };
 
     httplib::Client client(kMasterServerEndpoint);
+    // TODO(STAB-006/A-18 follow-up): enable certificate verification. It was switched to true by the STAB-006
+    // patch, but OpenSSL 1.1.1-w from xmake-repo has no CA store configured here (no set_ca_cert_path/store), so
+    // every POST /announce could fail. Restored to the v1.8.4 behaviour until an announce against the real master
+    // server can be tested with an explicit CA bundle (independent review B-02).
     client.enable_server_certificate_verification(false);
     client.set_read_timeout(std::chrono::milliseconds(30000));
     const auto response = client.Post("/announce", params);
 
-    // If we send a 403 it means we banned this server
-    if (response)
-    {
-        if (response->status == 403)
-            GameServer::Get()->Kill();
-        else if (response->status != 200)
-            spdlog::error("Server list error! {}", response->body);
-    }
-    else
-    {
+    // A forbidden response requests shutdown on the server thread.
+    if (!response)
         spdlog::error("Server could not reach the server list! {}", to_string(response.error()));
-    }
+    else if (response->status == 403)
+        return true;
+    else if (response->status != 200)
+        spdlog::error("Server list error! {}", response->body);
+
+    return false;
 }

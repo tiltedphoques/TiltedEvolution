@@ -1,0 +1,32 @@
+﻿commit 4ffec0a742c6ad1a4956d85677e8b70fdd27968a
+Author: openclaws <41108781+absol89@users.noreply.github.com>
+Date:   Thu Nov 12 19:30:18 2026 +0100
+
+    Don't give summons death items (matching vanilla behavior) (#935)
+    
+    Actor::KillImpl (ID 37896) adds the base's death items to every dying actor
+    except reanimated corpses, so a summoned flame atronach still gets its fire
+    salts. The summon vanishes right after, but the item add went through the
+    inventory hook and was synced to the server and every other player.
+    
+    AddDeathItems now skips commanded actors, as it already skips remote ones.
+    
+    Co-authored-by: absol89 <absol89@users.noreply.github.com>
+    Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/Code/client/Games/Skyrim/Actor.cpp b/Code/client/Games/Skyrim/Actor.cpp
+index 00fb1d2f..a20e8162 100644
+--- a/Code/client/Games/Skyrim/Actor.cpp
++++ b/Code/client/Games/Skyrim/Actor.cpp
+@@ -1274,6 +1274,11 @@ void TP_MAKE_THISCALL(HookAddDeathItems, Actor)
+     if (apThis->GetExtension()->IsRemote())
+         return;
+ 
++    // The game only skips reanimated corpses. A summon vanishes when it dies, so its death items (a flame atronach's
++    // fire salts) would only be synced to the server and the other players for a body nobody can loot.
++    if (apThis->IsCommandedActor())
++        return;
++
+     TiltedPhoques::ThisCall(RealAddDeathItems, apThis);
+ }
+ 

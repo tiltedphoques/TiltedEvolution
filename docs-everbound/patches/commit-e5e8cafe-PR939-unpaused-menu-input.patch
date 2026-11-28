@@ -1,0 +1,123 @@
+﻿commit e5e8cafe2bd132933f522ec4837da45332c9d27b
+Author: Constructor <Avanatiker@users.noreply.github.com>
+Date:   Sat Oct 31 14:29:59 2026 +0100
+
+    Stop clicks and scrolling in unpaused menus reaching the player (#939)
+    
+    * Stop clicks and scrolling in unpaused menus reaching the player
+    
+    While connected, inventory, favorites, magic and similar menus no longer
+    pause the game. PlayerControls::ProcessEvent only drops player input while
+    UI::numPausesGame is non-zero, so clicking a favorite also attacked and
+    scrolling a list also zoomed the camera (camera states are PlayerControls
+    handlers too). Count these menus as pausing for player input only.
+    
+    * Pass an empty input list instead of raising numPausesGame
+    
+    Address review: cache the allow list names, run ProcessEvent with no
+    events so the rest of the function still updates, and add
+    UI::ShouldUnpauseMenus.
+    
+    * Qualify UI::ShouldUnpauseMenus in the queue hook
+
+diff --git a/Code/client/Games/Skyrim/AI/Movement/PlayerControls.cpp b/Code/client/Games/Skyrim/AI/Movement/PlayerControls.cpp
+index 2bbb2a54..a0041c8f 100644
+--- a/Code/client/Games/Skyrim/AI/Movement/PlayerControls.cpp
++++ b/Code/client/Games/Skyrim/AI/Movement/PlayerControls.cpp
+@@ -1,6 +1,10 @@
+ 
+ #include "AI/Movement/PlayerControls.h"
+ 
++#include <Games/Skyrim/Interface/UI.h>
++
++struct InputEvent;
++
+ PlayerControls* PlayerControls::GetInstance()
+ {
+     POINTER_SKYRIMSE(PlayerControls*, s_instance, 400864);
+@@ -40,3 +44,28 @@ void BSInputEnableManager::EnableOtherEvent(int32_t aFlags, bool aEnable, bool a
+ }
+ 
+ // static TiltedPhoques::Initializer s_Init([]() { TiltedPhoques::Put<uint8_t>(0x14072E490, 0xCC); });
++
++TP_THIS_FUNCTION(TProcessInputEvent, uint32_t, PlayerControls, InputEvent* const* apEvents, void* apSource);
++static TProcessInputEvent* RealProcessInputEvent = nullptr;
++
++static uint32_t TP_MAKE_THISCALL(HookProcessInputEvent, PlayerControls, InputEvent* const* apEvents, void* apSource)
++{
++    UI* pUI = UI::Get();
++    if (pUI && UI::ShouldUnpauseMenus() && pUI->IsUnpausedMenuOpen())
++    {
++        InputEvent* pNoEvents = nullptr;
++        return TiltedPhoques::ThisCall(RealProcessInputEvent, apThis, &pNoEvents, apSource);
++    }
++
++    return TiltedPhoques::ThisCall(RealProcessInputEvent, apThis, apEvents, apSource);
++}
++
++static TiltedPhoques::Initializer s_playerControlsHooks(
++    []()
++    {
++        POINTER_SKYRIMSE(TProcessInputEvent, s_processInputEvent, 42338);
++
++        RealProcessInputEvent = s_processInputEvent.Get();
++
++        TP_HOOK(&RealProcessInputEvent, HookProcessInputEvent);
++    });
+diff --git a/Code/client/Games/Skyrim/Interface/UI.cpp b/Code/client/Games/Skyrim/Interface/UI.cpp
+index 2d76cc1e..a41d1cec 100644
+--- a/Code/client/Games/Skyrim/Interface/UI.cpp
++++ b/Code/client/Games/Skyrim/Interface/UI.cpp
+@@ -80,12 +80,36 @@ static constexpr const char* kAllowList[] = {
+     //"Journal Menu", // Journal menu, aka pause menu, is disabled until we find a fix for manual save crashing while unpaused.
+ };
+ 
++bool UI::ShouldUnpauseMenus()
++{
++    return World::Get().GetTransport().IsConnected() && !stubs::g_IsSoulsREActive;
++}
++
++bool UI::IsUnpausedMenuOpen() const
++{
++    static const BSFixedString* s_menuNames = []()
++    {
++        auto* pNames = new BSFixedString[std::size(kAllowList)];
++        for (size_t i = 0; i < std::size(kAllowList); ++i)
++            pNames[i].Set(kAllowList[i]);
++        return pNames;
++    }();
++
++    for (size_t i = 0; i < std::size(kAllowList); ++i)
++    {
++        if (GetMenuOpen(s_menuNames[i]))
++            return true;
++    }
++
++    return false;
++}
++
+ static void* (*UI_AddToActiveQueue)(UI*, IMenu*, void*);
+ 
+ static void* UI_AddToActiveQueue_Hook(UI* apSelf, IMenu* apMenu, void* apFoundItem /*In reality a reference*/)
+ {
+     // if the menu is empty we let the real function handle it.
+-    if (!apMenu || !World::Get().GetTransport().IsConnected() || stubs::g_IsSoulsREActive)
++    if (!apMenu || !UI::ShouldUnpauseMenus())
+         return UI_AddToActiveQueue(apSelf, apMenu, apFoundItem);
+ 
+ #if 0
+diff --git a/Code/client/Games/Skyrim/Interface/UI.h b/Code/client/Games/Skyrim/Interface/UI.h
+index 11d2e12d..1fc0dc65 100644
+--- a/Code/client/Games/Skyrim/Interface/UI.h
++++ b/Code/client/Games/Skyrim/Interface/UI.h
+@@ -39,8 +39,10 @@ class UI
+ {
+ public:
+     static UI* Get();
++    static bool ShouldUnpauseMenus();
+ 
+     bool GetMenuOpen(const BSFixedString& acName) const;
++    bool IsUnpausedMenuOpen() const;
+     void CloseAllMenus();
+     void DebugLogAllMenus();
+ 

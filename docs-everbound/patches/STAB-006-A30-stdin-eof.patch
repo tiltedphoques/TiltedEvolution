@@ -1,0 +1,12 @@
+diff --git a/Code/server_runner/DediRunner.cpp b/Code/server_runner/DediRunner.cpp
+--- a/Code/server_runner/DediRunner.cpp
++++ b/Code/server_runner/DediRunner.cpp
+@@ -100,7 +100,7 @@
+     if (aRead < 0)
+     {
+         if (aRead == UV_EOF)
+-            uv_close(reinterpret_cast<uv_handle_t*>(&apStream), nullptr);
++            uv_close(reinterpret_cast<uv_handle_t*>(apStream), nullptr);
+     }
+     else if (aRead > 0)
+     {

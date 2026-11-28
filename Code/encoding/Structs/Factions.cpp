@@ -1,4 +1,5 @@
 #include <Structs/Factions.h>
+#include <ReadCount.h>
 #include <TiltedCore/Serialization.hpp>
 #include <stdexcept>
 
@@ -34,7 +35,7 @@ void Factions::Serialize(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 
 void Factions::Deserialize(TiltedPhoques::Buffer::Reader& aReader)
 {
-    auto npcCount = Serialization::ReadVarInt(aReader);
+    auto npcCount = ReadBoundedCount(aReader);
     if (npcCount > 0x1FF)
         throw std::runtime_error("Too many NPC factions received !");
 

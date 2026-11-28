@@ -25,3 +25,7 @@ A classification applies to a specific version, runtime, dependencies and scenar
 Proposed handshake: negotiate required runtime and protocol, compare relevant gameplay plugin manifests and version/hash policy, warn for optional visual differences only after validation. A hash match cannot prove compatibility. Never auto-install executable mods from peers. Allow policy exceptions only when explicitly supported by the server and clearly disclosed.
 
 Sources: [upstream FAQ](https://github.com/tiltedphoques/gitbook-wiki/blob/main/general-information/faq.md), [upstream compatibility tracker](https://github.com/tiltedphoques/Mod-Compatibility). Use reports as leads, not Everbound certification.
+
+## Experimental server options and compatibility
+
+These options default to **off** and are not part of any certified profile (tier U until tested; treat as tier C when enabled): `Gameplay:bEnableMiscQuestSync`, `Gameplay:bEnableItemDrops` (both marked "(Experimental)" in the server code) and `Gameplay:bSyncPlayerCalendar` (the server warns at start-up that it can disturb quest timing). A profile that changes any of them must record it with the test results. Mods that add miscellaneous quests, drop or spawn items, or change the calendar or time scale can interact with these options; no such interaction has been tested. Defaults and code references: `docs/NETWORK.md`, section "Implemented server options that change synchronization".

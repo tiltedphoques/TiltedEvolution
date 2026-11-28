@@ -68,6 +68,7 @@ void ActorValueService::OnLocalComponentAdded(entt::registry& aRegistry, const e
 
 void ActorValueService::OnDisconnected(const DisconnectedEvent& acEvent) noexcept
 {
+    m_smallHealthChanges.clear();
     // TODO: this crashes sometimes, no clue why
     m_world.clear<ActorValuesComponent>();
 }
@@ -259,7 +260,9 @@ void ActorValueService::RunDeathStateUpdates() noexcept
         {
             localComponent.IsDead = isDead;
 
-            spdlog::info("Sending death state {} for local actor {:X}, server id: {:X}", isDead, pActor->formID, localComponent.Id);
+            // The position is logged so a corpse that ends up elsewhere on another client can be measured (STAB-026).
+            spdlog::info("Sending death state {} for local actor {:X}, server id: {:X}, position: ({:.0f}, {:.0f}, {:.0f})", isDead, pActor->formID, localComponent.Id,
+                         pActor->position.x, pActor->position.y, pActor->position.z);
 
             RequestDeathStateChange requestChange;
             requestChange.Id = localComponent.Id;
@@ -411,7 +414,8 @@ void ActorValueService::OnDeathStateChange(const NotifyDeathStateChange& acMessa
 
     if (pActor->IsDead() != acMessage.IsDead)
     {
-        spdlog::info("Applying death state {} to remote actor {:X}, server id: {:X}", acMessage.IsDead, pActor->formID, acMessage.Id);
+        spdlog::info("Applying death state {} to remote actor {:X}, server id: {:X}, position: ({:.0f}, {:.0f}, {:.0f})", acMessage.IsDead, pActor->formID, acMessage.Id,
+                     pActor->position.x, pActor->position.y, pActor->position.z);
         acMessage.IsDead ? pActor->Kill() : pActor->Respawn();
     }
 }

@@ -1,0 +1,246 @@
+diff --git a/Code/client/Games/Skyrim/TESObjectREFR.cpp b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+index c6a96bcd..028edca2 100644
+--- a/Code/client/Games/Skyrim/TESObjectREFR.cpp
++++ b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+@@ -512,6 +512,9 @@ TESObjectCELL* TESObjectREFR::GetParentCellEx() const noexcept
+ 
+ void TESObjectREFR::GetItemFromExtraData(Inventory::Entry& arEntry, ExtraDataList* apExtraDataList) noexcept
+ {
++    if (!apExtraDataList)
++        return;
++
+     auto& modSystem = World::Get().GetModSystem();
+ 
+     if (ExtraCount* pExtraCount = Cast<ExtraCount>(apExtraDataList->GetByType(ExtraDataType::Count)))
+@@ -526,16 +529,20 @@ void TESObjectREFR::GetItemFromExtraData(Inventory::Entry& arEntry, ExtraDataLis
+ 
+     if (ExtraEnchantment* pExtraEnchantment = Cast<ExtraEnchantment>(apExtraDataList->GetByType(ExtraDataType::Enchantment)))
+     {
+-        TP_ASSERT(pExtraEnchantment->pEnchantment, "Null enchantment in ExtraEnchantment");
+-
+-        modSystem.GetServerModId(pExtraEnchantment->pEnchantment->formID, arEntry.ExtraEnchantId);
++        if (!pExtraEnchantment->pEnchantment)
++        {
++            spdlog::warn("{}: null enchantment in ExtraEnchantment", __FUNCTION__);
++        }
++        else
++        {
++            modSystem.GetServerModId(pExtraEnchantment->pEnchantment->formID, arEntry.ExtraEnchantId);
+ 
+         if (pExtraEnchantment->pEnchantment->formID & 0xFF000000)
+         {
+             for (EffectItem* pEffectItem : pExtraEnchantment->pEnchantment->listOfEffects)
+             {
+                 TP_ASSERT(pEffectItem, "pEffectItem is null.");
+-                if (!pEffectItem)
++                if (!pEffectItem || !pEffectItem->pEffectSetting)
+                     continue;
+ 
+                 Inventory::EffectItem effect;
+@@ -552,6 +559,7 @@ void TESObjectREFR::GetItemFromExtraData(Inventory::Entry& arEntry, ExtraDataLis
+             if (pObject)
+                 arEntry.EnchantData.IsWeapon = pObject->formType == FormType::Weapon;
+         }
++        }
+ 
+         arEntry.ExtraEnchantCharge = pExtraEnchantment->usCharge;
+         arEntry.ExtraEnchantRemoveUnequip = pExtraEnchantment->bRemoveOnUnequip;
+@@ -913,11 +921,13 @@ void TESObjectREFR::AddOrRemoveItem(const Inventory::Entry& arEntry, bool aIsSet
+         spdlog::debug("Adding item {:X}, count {}", pObject->formID, arEntry.Count);
+         AddObjectToContainer(pObject, pExtraDataList, arEntry.Count, nullptr);
+ 
+-        // TODO: check Actor cast first?
+-        if (isWorn)
+-            EquipManager::Get()->Equip(Cast<Actor>(this), pObject, nullptr, arEntry.Count, DefaultObjectManager::Get().rightEquipSlot, false, true, false, false);
+-        else if (isWornLeft)
+-            EquipManager::Get()->Equip(Cast<Actor>(this), pObject, nullptr, arEntry.Count, DefaultObjectManager::Get().leftEquipSlot, false, true, false, false);
++        if (Actor* pSelfActor = Cast<Actor>(this))
++        {
++            if (isWorn)
++                EquipManager::Get()->Equip(pSelfActor, pObject, nullptr, arEntry.Count, DefaultObjectManager::Get().rightEquipSlot, false, true, false, false);
++            else if (isWornLeft)
++                EquipManager::Get()->Equip(pSelfActor, pObject, nullptr, arEntry.Count, DefaultObjectManager::Get().leftEquipSlot, false, true, false, false);
++        }
+     }
+     else if (arEntry.Count < 0)
+     {
+diff --git a/Code/client/Games/Skyrim/EquipManager.cpp b/Code/client/Games/Skyrim/EquipManager.cpp
+index 0bb7310b..ae07a849 100644
+--- a/Code/client/Games/Skyrim/EquipManager.cpp
++++ b/Code/client/Games/Skyrim/EquipManager.cpp
+@@ -161,9 +161,10 @@ void* TP_MAKE_THISCALL(EquipHook, EquipManager, Actor* apActor, TESForm* apItem,
+         return nullptr;
+ 
+     const auto pExtension = apActor->GetExtension();
+-    if (pExtension->IsRemote())
++    if (pExtension && pExtension->IsRemote())
+     {
+-        spdlog::debug("Actor[{:X}]::Equip(), item form id: {:X}", apActor->formID, apItem->formID);
++        if (apItem)
++            spdlog::debug("Actor[{:X}]::Equip(), item form id: {:X}", apActor->formID, apItem->formID);
+         if (!ScopedEquipOverride::IsOverriden())
+             return nullptr;
+     }
+@@ -171,7 +172,7 @@ void* TP_MAKE_THISCALL(EquipHook, EquipManager, Actor* apActor, TESForm* apItem,
+     // Consumables are "equipped" as well. We don't want this to sync, for several reasons.
+     // The right hand item on the server would be overridden by the consumable.
+     // Furthermore, the equip action on the other clients would doubly subtract the consumables.
+-    if (pExtension->IsLocal() && !apItem->IsConsumable() && !apData->bQueueEquip)
++    if (pExtension && pExtension->IsLocal() && apItem && apData && !apItem->IsConsumable() && !apData->bQueueEquip)
+     {
+         EquipmentChangeEvent evt{};
+         evt.ActorId = apActor->formID;
+@@ -194,16 +195,17 @@ void* TP_MAKE_THISCALL(UnEquipHook, EquipManager, Actor* apActor, TESForm* apIte
+         return nullptr;
+ 
+     const auto pExtension = apActor->GetExtension();
+-    if (pExtension->IsRemote())
++    if (pExtension && pExtension->IsRemote())
+     {
+-        spdlog::debug("Actor[{:X}]::Unequip(), item form id: {:X}, IsOverridden, equip: {}, inventory: {}", apActor->formID, apItem->formID, ScopedEquipOverride::IsOverriden(), ScopedInventoryOverride::IsOverriden());
++        if (apItem)
++            spdlog::debug("Actor[{:X}]::Unequip(), item form id: {:X}, IsOverridden, equip: {}, inventory: {}", apActor->formID, apItem->formID, ScopedEquipOverride::IsOverriden(), ScopedInventoryOverride::IsOverriden());
+         // The ScopedInventoryOverride check is here to allow the item to be unequipped if it is removed
+         // Without this check, the game will not accept null as a return, and it'll keep trying to unequip infinitely
+         if (!ScopedEquipOverride::IsOverriden() && !ScopedInventoryOverride::IsOverriden())
+             return nullptr;
+     }
+ 
+-    if (pExtension->IsLocal() && !ScopedUnequipOverride::IsOverriden() && !apData->bQueueEquip)
++    if (pExtension && pExtension->IsLocal() && apItem && apData && !ScopedUnequipOverride::IsOverriden() && !apData->bQueueEquip)
+     {
+         EquipmentChangeEvent evt{};
+         evt.ActorId = apActor->formID;
+@@ -227,15 +229,15 @@ void* TP_MAKE_THISCALL(EquipSpellHook, EquipManager, Actor* apActor, TESForm* ap
+         return nullptr;
+ 
+     const auto pExtension = apActor->GetExtension();
+-    if (pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
++    if (pExtension && pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
+         return nullptr;
+ 
+-    if (pExtension->IsLocal() && !apData->bQueueEquip)
++    if (pExtension && pExtension->IsLocal() && apSpell && apData && !apData->bQueueEquip)
+     {
+         EquipmentChangeEvent evt{};
+         evt.ActorId = apActor->formID;
+         evt.ItemId = apSpell->formID;
+-        evt.EquipSlotId = apData->pEquipSlot->formID;
++        evt.EquipSlotId = apData->pEquipSlot ? apData->pEquipSlot->formID : 0;
+         evt.IsSpell = true;
+ 
+         QueueEquipmentChange(apActor, std::move(evt));
+@@ -252,15 +254,15 @@ void* TP_MAKE_THISCALL(UnEquipSpellHook, EquipManager, Actor* apActor, TESForm*
+         return nullptr;
+ 
+     const auto pExtension = apActor->GetExtension();
+-    if (pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
++    if (pExtension && pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
+         return nullptr;
+ 
+-    if (pExtension->IsLocal() && !ScopedUnequipOverride::IsOverriden() && !apData->bQueueEquip)
++    if (pExtension && pExtension->IsLocal() && apSpell && apData && !ScopedUnequipOverride::IsOverriden() && !apData->bQueueEquip)
+     {
+         EquipmentChangeEvent evt{};
+         evt.ActorId = apActor->formID;
+         evt.ItemId = apSpell->formID;
+-        evt.EquipSlotId = apData->pEquipSlot->formID;
++        evt.EquipSlotId = apData->pEquipSlot ? apData->pEquipSlot->formID : 0;
+         evt.Unequip = true;
+         evt.IsSpell = true;
+ 
+@@ -276,11 +278,11 @@ void* TP_MAKE_THISCALL(EquipShoutHook, EquipManager, Actor* apActor, TESForm* ap
+         return nullptr;
+ 
+     const auto pExtension = apActor->GetExtension();
+-    if (pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
++    if (pExtension && pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
+         return nullptr;
+ 
+     // TODO: queue check?
+-    if (pExtension->IsLocal())
++    if (pExtension && pExtension->IsLocal() && apShout)
+     {
+         EquipmentChangeEvent evt{};
+         evt.ActorId = apActor->formID;
+@@ -301,11 +303,11 @@ void* TP_MAKE_THISCALL(UnEquipShoutHook, EquipManager, Actor* apActor, TESForm*
+         return nullptr;
+ 
+     const auto pExtension = apActor->GetExtension();
+-    if (pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
++    if (pExtension && pExtension->IsRemote() && !ScopedEquipOverride::IsOverriden())
+         return nullptr;
+ 
+     // TODO: queue check?
+-    if (pExtension->IsLocal() && !ScopedUnequipOverride::IsOverriden())
++    if (pExtension && pExtension->IsLocal() && apShout && !ScopedUnequipOverride::IsOverriden())
+     {
+         EquipmentChangeEvent evt{};
+         evt.ActorId = apActor->formID;
+diff --git a/Code/client/Games/Skyrim/Magic/ActorMagicCaster.cpp b/Code/client/Games/Skyrim/Magic/ActorMagicCaster.cpp
+index 1c15ad22..6c662db4 100644
+--- a/Code/client/Games/Skyrim/Magic/ActorMagicCaster.cpp
++++ b/Code/client/Games/Skyrim/Magic/ActorMagicCaster.cpp
+@@ -48,10 +48,11 @@ void TP_MAKE_THISCALL(HookSpellCast, ActorMagicCaster, bool abSuccess, int32_t a
+ 
+ void TP_MAKE_THISCALL(HookInterruptCast, ActorMagicCaster, bool abRefund)
+ {
+-    ActorExtension* pExtended = apThis->pCasterActor->GetExtension();
+-
+-    if (pExtended->IsLocal())
+-        World::Get().GetRunner().Trigger(InterruptCastEvent(apThis->pCasterActor->formID, apThis->eCastingSource));
++    if (apThis->pCasterActor)
++    {
++        if (ActorExtension* pExtended = apThis->pCasterActor->GetExtension(); pExtended && pExtended->IsLocal())
++            World::Get().GetRunner().Trigger(InterruptCastEvent(apThis->pCasterActor->formID, apThis->eCastingSource));
++    }
+ 
+     TiltedPhoques::ThisCall(RealInterruptCast, apThis, abRefund);
+ }
+diff --git a/Code/client/Games/Skyrim/Magic/MagicTarget.cpp b/Code/client/Games/Skyrim/Magic/MagicTarget.cpp
+index fe6a5ac5..bb9a588d 100644
+--- a/Code/client/Games/Skyrim/Magic/MagicTarget.cpp
++++ b/Code/client/Games/Skyrim/Magic/MagicTarget.cpp
+@@ -60,6 +60,9 @@ bool MagicTarget::AddTarget(AddTargetData& arData, bool aApplyHealPerkBonus, boo
+ 
+ bool MagicTarget::AddTargetData::ShouldSync()
+ {
++    if (!pEffectItem || !pSpell)
++        return false;
++
+     // Constant effect slow time is an ability each client's scripts add and remove on their own player, so a synced
+     // copy would stay on the other players for good. Fire and forget slow time (shouts) still syncs.
+     if (pEffectItem->IsSlowEffect())
+@@ -91,10 +94,12 @@ Actor* MagicTarget::GetTargetAsActor()
+ bool TP_MAKE_THISCALL(HookAddTarget, MagicTarget, MagicTarget::AddTargetData& arData)
+ {
+     Actor* pTargetActor = apThis->GetTargetAsActor();
+-    if (!pTargetActor || arData.IsForbiddenEffect(pTargetActor))
++    if (!pTargetActor || !arData.pEffectItem || !arData.pSpell || arData.IsForbiddenEffect(pTargetActor))
+         return TiltedPhoques::ThisCall(RealAddTarget, apThis, arData);
+ 
+     ActorExtension* pTargetActorEx = pTargetActor->GetExtension();
++    if (!pTargetActorEx)
++        return TiltedPhoques::ThisCall(RealAddTarget, apThis, arData);
+ 
+     if (arData.pEffectItem->IsWerewolfEffect())
+         pTargetActorEx->GraphDescriptorHash = AnimationGraphDescriptor_WerewolfBehavior::m_key;
+@@ -108,6 +113,9 @@ bool TP_MAKE_THISCALL(HookAddTarget, MagicTarget, MagicTarget::AddTargetData& ar
+     AddTargetEvent addTargetEvent{};
+     addTargetEvent.TargetID = pTargetActor->formID;
+     addTargetEvent.CasterID = arData.pCaster ? arData.pCaster->formID : 0;
++    if (!arData.pEffectItem->pEffectSetting)
++        return TiltedPhoques::ThisCall(RealAddTarget, apThis, arData);
++
+     addTargetEvent.SpellID = arData.pSpell->formID;
+     addTargetEvent.EffectID = arData.pEffectItem->pEffectSetting->formID;
+     addTargetEvent.Magnitude = arData.fMagnitude;
+@@ -122,7 +130,7 @@ bool TP_MAKE_THISCALL(HookAddTarget, MagicTarget, MagicTarget::AddTargetData& ar
+             return false;
+ 
+         ActorExtension* pCasterExtension = arData.pCaster->GetExtension();
+-        if (!pCasterExtension->IsLocalPlayer())
++        if (!pCasterExtension || !pCasterExtension->IsLocalPlayer())
+             return false;
+ 
+         if (arData.pSpell->IsHealingSpell())

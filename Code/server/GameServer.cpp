@@ -599,7 +599,10 @@ void GameServer::OnDisconnection(const ConnectionId_t aConnectionId, EDisconnect
         notify.Username = pPlayer->GetUsername();
         SendToPlayers(notify);
 
-        entt::entity playerCharacter = pPlayer->GetCharacter().value_or(static_cast<entt::entity>(0));
+        // entt::null, not entity 0: 0 is a valid entity, so a player without a character would destroy it.
+        entt::entity playerCharacter = entt::null;
+        if (const auto cCharacter = pPlayer->GetCharacter())
+            playerCharacter = *cCharacter;
 
         // Cleanup all entities that we own
         auto ownerView = m_pWorld->view<OwnerComponent>();
@@ -628,8 +631,6 @@ void GameServer::OnDisconnection(const ConnectionId_t aConnectionId, EDisconnect
 
 void GameServer::Send(const ConnectionId_t aConnectionId, const ServerMessage& acServerMessage, const TiltedPhoques::EPacketFlags aPacketFlags) const
 {
-    static thread_local TiltedPhoques::ScratchAllocator s_allocator{1 << 18};
-
     Buffer buffer(1 << 20);
     Buffer::Writer writer(&buffer);
     writer.WriteBits(0, 8); // Skip the first byte as it is used by packet
@@ -638,8 +639,6 @@ void GameServer::Send(const ConnectionId_t aConnectionId, const ServerMessage& a
 
     TiltedPhoques::PacketView packet(reinterpret_cast<char*>(buffer.GetWriteData()), static_cast<uint32_t>(writer.Size()));
     Server::Send(aConnectionId, &packet, aPacketFlags);
-
-    s_allocator.Reset();
 }
 
 void GameServer::SendToLoaded(const ServerMessage& acServerMessage) const
@@ -773,6 +772,16 @@ void GameServer::HandleAuthenticationRequest(const ConnectionId_t aConnectionId,
     char remoteAddress[48]{};
     info.m_addrRemote.ToString(remoteAddress, 48, false);
 
+    // A connection authenticates once. A repeated request used to reach PlayerManager::Create, which returns
+    // nullptr for an existing connection, and crashed the server. Reject it before it touches any state
+    // (admin sessions, mod registry, players).
+    if (m_pWorld->GetPlayerManager().GetByConnectionId(aConnectionId) != nullptr)
+    {
+        spdlog::warn("Connection {:x} '{}' sent a duplicate authentication request - Kicked.", aConnectionId, remoteAddress);
+        Kick(aConnectionId);
+        return;
+    }
+
     AuthenticationResponse serverResponse;
     serverResponse.Version = BUILD_COMMIT;
 
@@ -902,6 +911,13 @@ void GameServer::HandleAuthenticationRequest(const ConnectionId_t aConnectionId,
         }
 
         Player* pPlayer = m_pWorld->GetPlayerManager().Create(aConnectionId);
+        if (!pPlayer)
+        {
+            spdlog::error("Could not create a player for connection {:x} '{}' - Kicked.", aConnectionId, remoteAddress);
+            Kick(aConnectionId);
+            return;
+        }
+
         pPlayer->SetEndpoint(remoteAddress);
         pPlayer->SetDiscordId(acRequest->DiscordId);
         pPlayer->SetUsername(std::move(acRequest->Username));

@@ -23,6 +23,9 @@ on:
 env:
   BUILD_MODE: ${{ inputs.build-mode || 'releasedbg' }}
   SKYRIM_VERSION: ${{ inputs.skyrim-version || 'latest' }}
+  # MSVC v143 toolset (VS 2022 17.14). The default newer toolset fails on
+  # Code/immersive_launcher/loader/MemoryLayout.cpp:35 (C2127), see docs-everbound/EVB-002-build-baseline.md.
+  VS_TOOLSET: '14.44'
 
 jobs:
   build:
@@ -67,7 +70,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/AppData/Local/.xmake/packages
-          key: ${{ runner.os }}-xmake-${{ hashFiles('**/xmake.lua') }}
+          key: ${{ runner.os }}-xmake-vs${{ env.VS_TOOLSET }}-${{ hashFiles('**/xmake.lua') }}
 
       # Install xmake
       - name: Setup xmake
@@ -78,7 +81,7 @@ jobs:
           actions-cache-key: ${{ matrix.os }}
 
       - name: Configure xmake and install dependencies
-        run: xmake config --plat=windows --arch=${{ matrix.arch }} --mode="$BUILD_MODE" --skyrim_version="$SKYRIM_VERSION" --yes -vD
+        run: xmake config --plat=windows --arch=${{ matrix.arch }} --mode="$BUILD_MODE" --skyrim_version="$SKYRIM_VERSION" --vs_toolset="$VS_TOOLSET" --yes -vD
 
       # Build the client
       - name: Build with xmake
@@ -91,6 +94,23 @@ jobs:
         run: |
           xmake install -o distrib
           cp -rf distrib/bin/* "$STR_BUILD_DIR"
+
+      # Skyrim-independent unit tests (TPTests, Console_Tests, Resources_Tests must pass;
+      # ESLoader_Tests and TiltedReverse_Tests are listed KNOWN-FAIL inside the script).
+      # Runs after the dependency DLLs were copied next to the test executables. Exit 1 = a required
+      # test failed/missing, exit 2 = a known-fail test now passes (update the list). Both fail the job.
+      - name: Run unit tests
+        shell: pwsh
+        run: ./Tools/Scripts/run-unit-tests.ps1 -BuildDir "${{ env.STR_BUILD_DIR }}" -LogDir "$env:RUNNER_TEMP/unit-test-logs"
+
+      - name: Upload unit test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-logs-${{ env.SKYRIM_VERSION }}-${{ env.BUILD_MODE }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/unit-test-logs/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Generate default server config
         run: |

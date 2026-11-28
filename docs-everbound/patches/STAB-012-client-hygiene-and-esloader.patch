@@ -1,0 +1,313 @@
+diff --git a/Code/client/Services/TransportService.h b/Code/client/Services/TransportService.h
+index 2ef91acb..17eb73fe 100644
+--- a/Code/client/Services/TransportService.h
++++ b/Code/client/Services/TransportService.h
+@@ -58,9 +58,9 @@ protected:
+ private:
+     World& m_world;
+     entt::dispatcher& m_dispatcher;
+-    bool m_connected;
++    bool m_connected{false};
+     String m_serverPassword{};
+-    uint32_t m_localPlayerId;
++    uint32_t m_localPlayerId{0};
+     double m_lastPollTime{};
+ 
+     entt::scoped_connection m_updateConnection;
+diff --git a/Code/client/Services/Generic/TransportService.cpp b/Code/client/Services/Generic/TransportService.cpp
+index ed490d15..24690e12 100644
+--- a/Code/client/Services/Generic/TransportService.cpp
++++ b/Code/client/Services/Generic/TransportService.cpp
+@@ -148,20 +148,31 @@ void TransportService::OnConnected()
+         entry.Filename = pMod->filename;
+     }
+ 
++    if (!pPlayer)
++        return;
++
+     auto& modSystem = m_world.GetModSystem();
+     if (pPlayer->GetWorldSpace())
+         modSystem.GetServerModId(pPlayer->GetWorldSpace()->formID, request.WorldSpaceId);
+ 
+-    modSystem.GetServerModId(pPlayer->parentCell->formID, request.CellId);
++    if (pPlayer->parentCell)
++        modSystem.GetServerModId(pPlayer->parentCell->formID, request.CellId);
+ 
+     request.Level = pPlayer->GetLevel();
+ 
+-    auto* pGameTime = TimeData::Get();
+-    request.PlayerTime.TimeScale = pGameTime->TimeScale->f;
+-    request.PlayerTime.Time = pGameTime->GameHour->f;
+-    request.PlayerTime.Year = pGameTime->GameYear->f;
+-    request.PlayerTime.Month = pGameTime->GameMonth->f;
+-    request.PlayerTime.Day = pGameTime->GameDay->f;
++    if (auto* pGameTime = TimeData::Get())
++    {
++        if (pGameTime->TimeScale)
++            request.PlayerTime.TimeScale = pGameTime->TimeScale->f;
++        if (pGameTime->GameHour)
++            request.PlayerTime.Time = pGameTime->GameHour->f;
++        if (pGameTime->GameYear)
++            request.PlayerTime.Year = pGameTime->GameYear->f;
++        if (pGameTime->GameMonth)
++            request.PlayerTime.Month = pGameTime->GameMonth->f;
++        if (pGameTime->GameDay)
++            request.PlayerTime.Day = pGameTime->GameDay->f;
++    }
+ 
+     Send(request);
+ }
+@@ -250,9 +261,11 @@ void TransportService::HandleAuthenticationResponse(const AuthenticationResponse
+         if (acMessage.SKSEActive)
+             ErrorInfo += "\"SKSE\"";
+         if (acMessage.MO2Active)
++        {
+             if (acMessage.SKSEActive)
+                 ErrorInfo += ",";
+-        ErrorInfo += "\"MO2\"";
++            ErrorInfo += "\"MO2\"";
++        }
+         ErrorInfo += "]}";
+         break;
+     }
+diff --git a/Code/client/Services/MagicService.h b/Code/client/Services/MagicService.h
+index 1a4416c3..1d92e0c6 100644
+--- a/Code/client/Services/MagicService.h
++++ b/Code/client/Services/MagicService.h
+@@ -13,6 +13,7 @@ struct World;
+ struct TransportService;
+ 
+ struct UpdateEvent;
++struct DisconnectedEvent;
+ struct SpellCastEvent;
+ struct InterruptCastEvent;
+ struct AddTargetEvent;
+@@ -49,6 +50,7 @@ struct MagicService
+      * @brief Checks to apply queued effects on each frame.
+      */
+     void OnUpdate(const UpdateEvent& acEvent) noexcept;
++    void OnDisconnected(const DisconnectedEvent& acEvent) noexcept;
+     /**
+      * @brief Sends local spell cast to the server.
+      */
+@@ -102,6 +104,7 @@ struct MagicService
+     bool m_revealingOtherPlayers = false;
+ 
+     entt::scoped_connection m_updateConnection;
++    entt::scoped_connection m_disconnectedConnection;
+     entt::scoped_connection m_spellCastEventConnection;
+     entt::scoped_connection m_notifySpellCastConnection;
+     entt::scoped_connection m_interruptCastEventConnection;
+diff --git a/Code/client/Services/Generic/MagicService.cpp b/Code/client/Services/Generic/MagicService.cpp
+index 32b6a1c3..4f194b92 100644
+--- a/Code/client/Services/Generic/MagicService.cpp
++++ b/Code/client/Services/Generic/MagicService.cpp
+@@ -3,6 +3,7 @@
+ #include <World.h>
+ 
+ #include <Events/UpdateEvent.h>
++#include <Events/DisconnectedEvent.h>
+ #include <Events/SpellCastEvent.h>
+ #include <Events/InterruptCastEvent.h>
+ #include <Events/AddTargetEvent.h>
+@@ -37,6 +38,7 @@ MagicService::MagicService(World& aWorld, entt::dispatcher& aDispatcher, Transpo
+     , m_transport(aTransport)
+ {
+     m_updateConnection = m_dispatcher.sink<UpdateEvent>().connect<&MagicService::OnUpdate>(this);
++    m_disconnectedConnection = m_dispatcher.sink<DisconnectedEvent>().connect<&MagicService::OnDisconnected>(this);
+     m_spellCastEventConnection = m_dispatcher.sink<SpellCastEvent>().connect<&MagicService::OnSpellCastEvent>(this);
+     m_notifySpellCastConnection = m_dispatcher.sink<NotifySpellCast>().connect<&MagicService::OnNotifySpellCast>(this);
+     m_interruptCastEventConnection = m_dispatcher.sink<InterruptCastEvent>().connect<&MagicService::OnInterruptCastEvent>(this);
+@@ -47,6 +49,12 @@ MagicService::MagicService(World& aWorld, entt::dispatcher& aDispatcher, Transpo
+     m_notifyRemoveSpell = m_dispatcher.sink<NotifyRemoveSpell>().connect<&MagicService::OnNotifyRemoveSpell>(this);
+ }
+ 
++void MagicService::OnDisconnected(const DisconnectedEvent& acEvent) noexcept
++{
++    m_queuedEffects = {};
++    m_queuedRemoteEffects = {};
++}
++
+ void MagicService::OnUpdate(const UpdateEvent& acEvent) noexcept
+ {
+     if (!m_transport.IsConnected())
+diff --git a/Code/client/Services/Generic/ActorValueService.cpp b/Code/client/Services/Generic/ActorValueService.cpp
+index b3f309a7..598d1bed 100644
+--- a/Code/client/Services/Generic/ActorValueService.cpp
++++ b/Code/client/Services/Generic/ActorValueService.cpp
+@@ -68,6 +68,7 @@ void ActorValueService::OnLocalComponentAdded(entt::registry& aRegistry, const e
+ 
+ void ActorValueService::OnDisconnected(const DisconnectedEvent& acEvent) noexcept
+ {
++    m_smallHealthChanges.clear();
+     // TODO: this crashes sometimes, no clue why
+     m_world.clear<ActorValuesComponent>();
+ }
+diff --git a/Code/client/Services/CharacterService.h b/Code/client/Services/CharacterService.h
+index 031d4e24..2166b7cd 100644
+--- a/Code/client/Services/CharacterService.h
++++ b/Code/client/Services/CharacterService.h
+@@ -63,7 +63,7 @@ struct CharacterService
+     void OnActorRemoved(const ActorRemovedEvent& acEvent) noexcept;
+     void OnUpdate(const UpdateEvent& acUpdateEvent) noexcept;
+     void OnConnected(const ConnectedEvent& acConnectedEvent) const noexcept;
+-    void OnDisconnected(const DisconnectedEvent& acDisconnectedEvent) const noexcept;
++    void OnDisconnected(const DisconnectedEvent& acDisconnectedEvent) noexcept;
+     void OnAssignCharacter(const AssignCharacterResponse& acMessage) noexcept;
+     void OnCharacterSpawn(const CharacterSpawnRequest& acMessage) const noexcept;
+     void OnReferencesMoveRequest(const ServerReferencesMoveRequest& acMessage) const noexcept;
+diff --git a/Code/client/Services/Generic/CharacterService.cpp b/Code/client/Services/Generic/CharacterService.cpp
+index 8305d58d..882103b2 100644
+--- a/Code/client/Services/Generic/CharacterService.cpp
++++ b/Code/client/Services/Generic/CharacterService.cpp
+@@ -335,7 +335,7 @@ void CharacterService::OnConnected(const ConnectedEvent& acConnectedEvent) const
+     }
+ }
+ 
+-void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEvent) const noexcept
++void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEvent) noexcept
+ {
+     auto remoteView = m_world.view<FormIdComponent, RemoteComponent>();
+     for (auto entity : remoteView)
+@@ -368,6 +368,7 @@ void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEve
+     }
+ 
+     m_pendingLeveledConforms.clear();
++    m_weaponDrawUpdates.clear();
+ }
+ 
+ void CharacterService::OnAssignCharacter(const AssignCharacterResponse& acMessage) noexcept
+diff --git a/Code/client/Services/Generic/WeatherService.cpp b/Code/client/Services/Generic/WeatherService.cpp
+index 7704ee2d..f945cde9 100644
+--- a/Code/client/Services/Generic/WeatherService.cpp
++++ b/Code/client/Services/Generic/WeatherService.cpp
+@@ -131,7 +131,8 @@ void WeatherService::OnWeatherChange(const NotifyWeatherChange& acMessage) noexc
+         return;
+     }
+ 
+-    Sky::Get()->ForceWeather(pWeather);
++    if (Sky* pSky = Sky::Get())
++        pSky->ForceWeather(pWeather);
+ 
+     m_cachedWeatherId = weatherId;
+ }
+@@ -185,7 +186,10 @@ void WeatherService::RunWeatherUpdates(const double acDelta) noexcept
+ void WeatherService::ToggleGameWeatherSystem(bool aToggle) noexcept
+ {
+     if (aToggle)
+-        Sky::Get()->ReleaseWeatherOverride();
++    {
++        if (Sky* pSky = Sky::Get())
++            pSky->ReleaseWeatherOverride();
++    }
+     else
+         m_transport.Send(RequestCurrentWeather());
+ 
+@@ -205,5 +209,6 @@ void WeatherService::SetCachedWeather() noexcept
+         return;
+     }
+ 
+-    Sky::Get()->ForceWeather(pWeather);
++    if (Sky* pSky = Sky::Get())
++        pSky->ForceWeather(pWeather);
+ }
+diff --git a/Code/client/Services/Generic/ObjectService.cpp b/Code/client/Services/Generic/ObjectService.cpp
+index 6f2deb4d..73dc7db7 100644
+--- a/Code/client/Services/Generic/ObjectService.cpp
++++ b/Code/client/Services/Generic/ObjectService.cpp
+@@ -422,6 +422,9 @@ void ObjectService::OnLockChangeNotify(const NotifyLockChange& acMessage) noexce
+ 
+ void ObjectService::OnScriptAnimationEvent(const ScriptAnimationEvent& acEvent) noexcept
+ {
++    if (!m_transport.IsConnected())
++        return;
++
+     ScriptAnimationRequest request{};
+     request.FormID = acEvent.FormID;
+     request.Animation = acEvent.Animation;
+diff --git a/Code/client/Games/Skyrim/NetImmerse/NiCamera.cpp b/Code/client/Games/Skyrim/NetImmerse/NiCamera.cpp
+index e0edcf50..85e37f2e 100644
+--- a/Code/client/Games/Skyrim/NetImmerse/NiCamera.cpp
++++ b/Code/client/Games/Skyrim/NetImmerse/NiCamera.cpp
+@@ -9,7 +9,7 @@ bool NiCamera::WorldPtToScreenPt3(const NiPoint3& in, NiPoint3& out, float toler
+     TP_THIS_FUNCTION(TW2S, bool, NiCamera, const NiPoint3*, float*, float*, float*, float);
+     POINTER_SKYRIMSE(TW2S, s_w2s, 70639);
+ 
+-    return TiltedPhoques::ThisCall(s_w2s, this, &in, &out.x, &out.y, &out.y, tolerance);
++    return TiltedPhoques::ThisCall(s_w2s, this, &in, &out.x, &out.y, &out.z, tolerance);
+ }
+ 
+ bool NiCamera::WorldPtToScreenPt3(float* matrix, const NiRect<float>* port, const NiPoint3* p_in, float* x_out, float* y_out, float* z_out, float zeroTolerance)
+diff --git a/Code/client/Systems/AnimationSystem.cpp b/Code/client/Systems/AnimationSystem.cpp
+index 5d2a12b1..d499092f 100644
+--- a/Code/client/Systems/AnimationSystem.cpp
++++ b/Code/client/Systems/AnimationSystem.cpp
+@@ -22,6 +22,9 @@
+ 
+ void AnimationSystem::Update(World& aWorld, Actor* apActor, RemoteAnimationComponent& aAnimationComponent, const uint64_t aTick) noexcept
+ {
++    if (!apActor)
++        return;
++
+     auto& actions = aAnimationComponent.TimePoints;
+ 
+     const auto it = std::begin(actions);
+diff --git a/Code/client/Systems/FaceGenSystem.cpp b/Code/client/Systems/FaceGenSystem.cpp
+index 36902743..a295d831 100644
+--- a/Code/client/Systems/FaceGenSystem.cpp
++++ b/Code/client/Systems/FaceGenSystem.cpp
+@@ -84,16 +84,21 @@ void FaceGenSystem::Update(World& aWorld, Actor* apActor, FaceGenComponent& aFac
+     if (pLightingShader->GetRTTI() == NiMaskedShaderRTTI.Get())
+     {
+         BSMaskedShaderMaterial* pMaterial = static_cast<BSMaskedShaderMaterial*>(pLightingShader->material);
++        auto& tintsEntries = aFaceGenComponent.FaceTints.Entries;
++        if (!pMaterial || tintsEntries.empty())
++            break;
+ 
+         BSFixedString name("");
+         auto pTexture = CreateTexture(name);
++        if (!pTexture)
++            break;
+         pTexture->buffer = CreateResourceView(s_textureHolder.Get(), 512, 512);
+ 
+-        auto& tintsEntries = aFaceGenComponent.FaceTints.Entries;
+-
+         GameArray<TintMask*> tints;
+-        tints.capacity = tints.length = aFaceGenComponent.FaceTints.Entries.size() & 0xFFFFFFFF;
++        tints.capacity = tints.length = tintsEntries.size() & 0xFFFFFFFF;
+         tints.data = (TintMask**)Memory::Allocate(sizeof(TintMask*) * tints.length);
++        if (!tints.data)
++            break;
+ 
+         for (auto i = 0u; i < tints.length; ++i)
+         {
+diff --git a/Code/components/es_loader/ESLoader.cpp b/Code/components/es_loader/ESLoader.cpp
+index 22e3fd6f..4a4c2949 100644
+--- a/Code/components/es_loader/ESLoader.cpp
++++ b/Code/components/es_loader/ESLoader.cpp
+@@ -68,19 +68,18 @@ bool ESLoader::LoadLoadOrder()
+     uint8_t standardId = 0x0;
+     uint16_t liteId = 0x0;
+ 
+-    while (!loadOrderFile.eof())
++    String line;
++    while (std::getline(loadOrderFile, line))
+     {
+-        String line;
+-        std::getline(loadOrderFile, line);
+-        if (line[0] == '#' || line.empty())
++        // On Linux, the carriage return won't be taken into account
++        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
++
++        if (line.empty() || line[0] == '#')
+             continue;
+ 
+         PluginData plugin;
+         plugin.m_filename = line;
+ 
+-        // On Linux, the carriage return won't be taken into account
+-        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
+-
+         char extensionType = line.back();
+ 
+         switch (extensionType)

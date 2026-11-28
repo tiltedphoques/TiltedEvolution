@@ -1,4 +1,5 @@
 #include <Structs/Inventory.h>
+#include <ReadCount.h>
 #include <TiltedCore/Serialization.hpp>
 
 using TiltedPhoques::Serialization;
@@ -59,7 +60,7 @@ void Inventory::Entry::Deserialize(TiltedPhoques::Buffer::Reader& aReader) noexc
 
     ExtraEnchantId.Deserialize(aReader);
     ExtraEnchantCharge = Serialization::ReadVarInt(aReader) & 0xFFFF;
-    uint64_t effectCount = Serialization::ReadVarInt(aReader);
+    uint64_t effectCount = ReadBoundedCount(aReader);
     for (uint64_t i = 0; i < effectCount; i++)
     {
         EffectItem effect;
@@ -114,7 +115,7 @@ void Inventory::Serialize(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 
 void Inventory::Deserialize(TiltedPhoques::Buffer::Reader& aReader) noexcept
 {
-    uint32_t count = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
+    uint32_t count = ReadBoundedCount(aReader);
     for (uint32_t i = 0; i < count; i++)
     {
         Entry entry;

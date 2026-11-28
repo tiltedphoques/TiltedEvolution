@@ -51,6 +51,11 @@ void CombatService::OnProjectileLaunchRequest(const PacketEvent<ProjectileLaunch
     notify.UnkBool2 = packet.UnkBool2;
 
     const auto cShooterEntity = static_cast<entt::entity>(packet.ShooterID);
+    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
+    const auto it = ownerView.find(cShooterEntity);
+    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
+        return;
+
     if (!GameServer::Get()->SendToPlayersInRange(notify, cShooterEntity, acMessage.GetSender()))
         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
 }

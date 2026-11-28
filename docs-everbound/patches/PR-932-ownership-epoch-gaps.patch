@@ -1,0 +1,1396 @@
+﻿diff --git a/Code/client/Components/WaitingFor3D.h b/Code/client/Components/WaitingFor3D.h
+index 112393b82..dcd9f5461 100644
+--- a/Code/client/Components/WaitingFor3D.h
++++ b/Code/client/Components/WaitingFor3D.h
+@@ -5,6 +5,7 @@
+ #endif
+ 
+ #include <Messages/CharacterSpawnRequest.h>
++#include <Messages/NotifyEquipmentChanges.h>
+ 
+ struct WaitingFor3D
+ {
+@@ -14,4 +15,6 @@ struct WaitingFor3D
+     }
+ 
+     CharacterSpawnRequest SpawnRequest{};
++    // Equipment changes relayed before the 3D loaded, replayed after the spawn request's inventory is applied
++    Vector<NotifyEquipmentChanges> PendingEquipmentChanges{};
+ };
+diff --git a/Code/client/Events/EquipmentChangeEvent.h b/Code/client/Events/EquipmentChangeEvent.h
+index d61fd029b..6489e16ff 100644
+--- a/Code/client/Events/EquipmentChangeEvent.h
++++ b/Code/client/Events/EquipmentChangeEvent.h
+@@ -6,8 +6,6 @@
+ struct EquipmentChangeEvent
+ {
+     uint32_t ActorId = 0;
+-    uint32_t ServerId = 0;
+-    uint32_t OwnershipEpoch = 0;
+     uint32_t ItemId = 0;
+     uint32_t EquipSlotId = 0;
+     uint32_t Count = 0;
+diff --git a/Code/client/Events/InventoryChangeEvent.h b/Code/client/Events/InventoryChangeEvent.h
+index 4862a5010..9bd4f35c4 100644
+--- a/Code/client/Events/InventoryChangeEvent.h
++++ b/Code/client/Events/InventoryChangeEvent.h
+@@ -32,9 +32,9 @@ struct InventoryChangeEvent
+     }
+ 
+     uint32_t FormId{};
+-    uint32_t ServerId{};
+-    uint32_t OwnershipEpoch{};
+     Inventory::Entry Item{};
+     bool Drop = false;
+     bool UpdateClients = true;
++    // The item moved to or from the local player, e.g. looting or pickpocketing an actor owned by someone else
++    bool IsPlayerTransfer = false;
+ };
+diff --git a/Code/client/Games/Skyrim/Actor.cpp b/Code/client/Games/Skyrim/Actor.cpp
+index 9e1933e86..05ce30e9d 100644
+--- a/Code/client/Games/Skyrim/Actor.cpp
++++ b/Code/client/Games/Skyrim/Actor.cpp
+@@ -58,17 +58,10 @@
+ 
+ namespace
+ {
+-void QueueActorInventoryChange(Actor* apActor, InventoryChangeEvent aEvent, TESObjectREFR* apTransferReference = nullptr)
++// AI updates run on job threads, so ownership is resolved when the runner hands the event to the main thread
++void QueueActorInventoryChange(InventoryChangeEvent aEvent, TESObjectREFR* apTransferReference = nullptr)
+ {
+-    auto ownershipToken = Utils::GetLocalOwnershipToken(apActor->formID);
+-    if (!ownershipToken && apTransferReference == PlayerCharacter::Get())
+-        ownershipToken = Utils::GetRemoteOwnershipToken(apActor->formID);
+-
+-    if (!ownershipToken)
+-        return;
+-
+-    aEvent.ServerId = ownershipToken->ServerId;
+-    aEvent.OwnershipEpoch = ownershipToken->OwnershipEpoch;
++    aEvent.IsPlayerTransfer = apTransferReference && apTransferReference == PlayerCharacter::Get();
+     World::Get().GetRunner().Trigger(std::move(aEvent));
+ }
+ }
+@@ -1073,7 +1066,7 @@ void TP_MAKE_THISCALL(HookAddInventoryItem, Actor, TESBoundObject* apItem, Extra
+         if (apExtraData)
+             apThis->GetItemFromExtraData(item, apExtraData);
+ 
+-        QueueActorInventoryChange(apThis, InventoryChangeEvent(apThis->formID, std::move(item)), apOldOwner);
++        QueueActorInventoryChange(InventoryChangeEvent(apThis->formID, std::move(item)), apOldOwner);
+     }
+ 
+     TiltedPhoques::ThisCall(RealAddInventoryItem, apThis, apItem, apExtraData, aCount, apOldOwner);
+@@ -1096,7 +1089,7 @@ void* TP_MAKE_THISCALL(HookPickUpObject, Actor, TESObjectREFR* apObject, int32_t
+         // The inventory change event should always be sent to the server, otherwise the server inventory won't be updated.
+         bool shouldUpdateClients = apObject->IsTemporary() && !ScopedActivateOverride::IsOverriden();
+ 
+-        QueueActorInventoryChange(apThis, InventoryChangeEvent(apThis->formID, std::move(item), false, shouldUpdateClients));
++        QueueActorInventoryChange(InventoryChangeEvent(apThis->formID, std::move(item), false, shouldUpdateClients));
+     }
+ 
+     return TiltedPhoques::ThisCall(RealPickUpObject, apThis, apObject, aCount, aUnk1, aUnk2);
+@@ -1118,7 +1111,7 @@ void* TP_MAKE_THISCALL(HookDropObject, Actor, void* apResult, TESBoundObject* ap
+     if (apExtraData)
+         apThis->GetItemFromExtraData(item, apExtraData);
+ 
+-    QueueActorInventoryChange(apThis, InventoryChangeEvent(apThis->formID, std::move(item), true));
++    QueueActorInventoryChange(InventoryChangeEvent(apThis->formID, std::move(item), true));
+ 
+     ScopedInventoryOverride _;
+ 
+diff --git a/Code/client/Games/Skyrim/EquipManager.cpp b/Code/client/Games/Skyrim/EquipManager.cpp
+index c351f1cda..f1b53f16f 100644
+--- a/Code/client/Games/Skyrim/EquipManager.cpp
++++ b/Code/client/Games/Skyrim/EquipManager.cpp
+@@ -46,20 +46,6 @@ struct ShoutEquipData
+ };
+ static_assert(sizeof(MagicEquipData) == 0x10);
+ 
+-namespace
+-{
+-void QueueEquipmentChange(Actor* apActor, EquipmentChangeEvent aEvent)
+-{
+-    const auto ownershipToken = Utils::GetLocalOwnershipToken(apActor->formID);
+-    if (!ownershipToken)
+-        return;
+-
+-    aEvent.ServerId = ownershipToken->ServerId;
+-    aEvent.OwnershipEpoch = ownershipToken->OwnershipEpoch;
+-    World::Get().GetRunner().Trigger(std::move(aEvent));
+-}
+-}
+-
+ TP_THIS_FUNCTION(TEquip, void*, EquipManager, Actor* apActor, TESForm* apItem, EquipData* apData);
+ TP_THIS_FUNCTION(TUnEquip, void*, EquipManager, Actor* apActor, TESForm* apItem, EquipData* apData);
+ TP_THIS_FUNCTION(TEquipSpell, void*, EquipManager, Actor* apActor, TESForm* apSpell, MagicEquipData* apData);
+@@ -180,7 +166,7 @@ void* TP_MAKE_THISCALL(EquipHook, EquipManager, Actor* apActor, TESForm* apItem,
+         evt.EquipSlotId = apData->pSlot ? apData->pSlot->formID : 0;
+         evt.IsAmmo = apItem->formType == FormType::Ammo;
+ 
+-        QueueEquipmentChange(apActor, std::move(evt));
++        World::Get().GetRunner().Trigger(evt);
+     }
+ 
+     ScopedUnequipOverride _;
+@@ -213,7 +199,7 @@ void* TP_MAKE_THISCALL(UnEquipHook, EquipManager, Actor* apActor, TESForm* apIte
+         evt.Unequip = true;
+         evt.IsAmmo = apItem->formType == FormType::Ammo;
+ 
+-        QueueEquipmentChange(apActor, std::move(evt));
++        World::Get().GetRunner().Trigger(evt);
+     }
+ 
+     spdlog::debug("UnEquipHook, actor: {:X}", apActor->formID);
+@@ -238,7 +224,7 @@ void* TP_MAKE_THISCALL(EquipSpellHook, EquipManager, Actor* apActor, TESForm* ap
+         evt.EquipSlotId = apData->pEquipSlot->formID;
+         evt.IsSpell = true;
+ 
+-        QueueEquipmentChange(apActor, std::move(evt));
++        World::Get().GetRunner().Trigger(evt);
+     }
+ 
+     ScopedUnequipOverride _;
+@@ -264,7 +250,7 @@ void* TP_MAKE_THISCALL(UnEquipSpellHook, EquipManager, Actor* apActor, TESForm*
+         evt.Unequip = true;
+         evt.IsSpell = true;
+ 
+-        QueueEquipmentChange(apActor, std::move(evt));
++        World::Get().GetRunner().Trigger(evt);
+     }
+ 
+     return TiltedPhoques::ThisCall(RealUnEquipSpell, apThis, apActor, apSpell, apData);
+@@ -287,7 +273,7 @@ void* TP_MAKE_THISCALL(EquipShoutHook, EquipManager, Actor* apActor, TESForm* ap
+         evt.ItemId = apShout->formID;
+         evt.IsShout = true;
+ 
+-        QueueEquipmentChange(apActor, std::move(evt));
++        World::Get().GetRunner().Trigger(evt);
+     }
+ 
+     ScopedUnequipOverride _;
+@@ -313,7 +299,7 @@ void* TP_MAKE_THISCALL(UnEquipShoutHook, EquipManager, Actor* apActor, TESForm*
+         evt.Unequip = true;
+         evt.IsShout = true;
+ 
+-        QueueEquipmentChange(apActor, std::move(evt));
++        World::Get().GetRunner().Trigger(evt);
+     }
+ 
+     return TiltedPhoques::ThisCall(RealUnEquipShout, apThis, apActor, apShout, apData);
+diff --git a/Code/client/Games/Skyrim/PlayerCharacter.cpp b/Code/client/Games/Skyrim/PlayerCharacter.cpp
+index efe4f6973..5c2894521 100644
+--- a/Code/client/Games/Skyrim/PlayerCharacter.cpp
++++ b/Code/client/Games/Skyrim/PlayerCharacter.cpp
+@@ -180,14 +180,7 @@ char TP_MAKE_THISCALL(HookPickUpObject, PlayerCharacter, TESObjectREFR* apObject
+     // The inventory change event should always be sent to the server, otherwise the server inventory won't be updated.
+     bool shouldUpdateClients = apObject->IsTemporary() && !ScopedActivateOverride::IsOverriden();
+ 
+-    // The player still needs its server entity and ownership epoch so stale inventory events can be rejected.
+-    if (const auto ownershipToken = Utils::GetLocalOwnershipToken(apThis->formID))
+-    {
+-        InventoryChangeEvent event(apThis->formID, std::move(item), false, shouldUpdateClients);
+-        event.ServerId = ownershipToken->ServerId;
+-        event.OwnershipEpoch = ownershipToken->OwnershipEpoch;
+-        World::Get().GetRunner().Trigger(std::move(event));
+-    }
++    World::Get().GetRunner().Trigger(InventoryChangeEvent(apThis->formID, std::move(item), false, shouldUpdateClients));
+ 
+     ScopedInventoryOverride _;
+ 
+diff --git a/Code/client/Games/Skyrim/TESObjectREFR.cpp b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+index e58526960..70607d2e3 100644
+--- a/Code/client/Games/Skyrim/TESObjectREFR.cpp
++++ b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+@@ -40,21 +40,10 @@ extern const AnimationGraphDescriptor* BehaviorVarPatch(BSAnimationGraphManager*
+ 
+ namespace
+ {
+-void QueueReferenceInventoryChange(TESObjectREFR* apReference, InventoryChangeEvent aEvent, TESObjectREFR* apTransferReference)
++// AI updates run on job threads, so ownership is resolved when the runner hands the event to the main thread
++void QueueReferenceInventoryChange(InventoryChangeEvent aEvent, TESObjectREFR* apTransferReference)
+ {
+-    if (const auto* pActor = Cast<Actor>(apReference))
+-    {
+-        auto ownershipToken = Utils::GetLocalOwnershipToken(pActor->formID);
+-        if (!ownershipToken && apTransferReference == PlayerCharacter::Get())
+-            ownershipToken = Utils::GetRemoteOwnershipToken(pActor->formID);
+-
+-        if (!ownershipToken)
+-            return;
+-
+-        aEvent.ServerId = ownershipToken->ServerId;
+-        aEvent.OwnershipEpoch = ownershipToken->OwnershipEpoch;
+-    }
+-
++    aEvent.IsPlayerTransfer = apTransferReference && apTransferReference == PlayerCharacter::Get();
+     World::Get().GetRunner().Trigger(std::move(aEvent));
+ }
+ 
+@@ -1061,7 +1050,7 @@ void TP_MAKE_THISCALL(HookAddInventoryItem, TESObjectREFR, TESBoundObject* apIte
+         if (apExtraData)
+             apThis->GetItemFromExtraData(item, apExtraData);
+ 
+-        QueueReferenceInventoryChange(apThis, InventoryChangeEvent(apThis->formID, std::move(item)), apOldOwner);
++        QueueReferenceInventoryChange(InventoryChangeEvent(apThis->formID, std::move(item)), apOldOwner);
+     }
+ 
+     spdlog::debug("Adding inventory item {:X} to {:X}", apItem->formID, apThis->formID);
+@@ -1087,7 +1076,7 @@ TP_MAKE_THISCALL(HookRemoveInventoryItem, TESObjectREFR, BSPointerHandle<TESObje
+ 
+         item.Count = -aCount;
+ 
+-        QueueReferenceInventoryChange(apThis, InventoryChangeEvent(apThis->formID, std::move(item)), apMoveToRef);
++        QueueReferenceInventoryChange(InventoryChangeEvent(apThis->formID, std::move(item)), apMoveToRef);
+     }
+ 
+     spdlog::debug("Removing inventory item {:X} from {:X}", apItem->formID, apThis->formID);
+diff --git a/Code/client/Services/Generic/ActorValueService.cpp b/Code/client/Services/Generic/ActorValueService.cpp
+index b3f309a7b..612564c29 100644
+--- a/Code/client/Services/Generic/ActorValueService.cpp
++++ b/Code/client/Services/Generic/ActorValueService.cpp
+@@ -5,6 +5,7 @@
+ #include <Forms/ActorValueInfo.h>
+ #include <Games/References.h>
+ #include <Components.h>
++#include <Systems/OwnershipSystem.h>
+ 
+ #include <Events/UpdateEvent.h>
+ #include <Events/ActorRemovedEvent.h>
+@@ -315,19 +316,12 @@ void ActorValueService::OnHealthChangeBroadcast(const NotifyHealthChangeBroadcas
+ 
+ void ActorValueService::OnActorValueChanges(const NotifyActorValueChanges& acMessage) const noexcept
+ {
+-    auto view = m_world.view<FormIdComponent, RemoteComponent>();
+-
+-    const auto itor = std::find_if(std::begin(view), std::end(view), [&acMessage, view](entt::entity entity)
+-    {
+-        const auto& remote = view.get<RemoteComponent>(entity);
+-        return remote.Id == acMessage.Id && acMessage.OwnershipEpoch != 0 && remote.OwnershipEpoch == acMessage.OwnershipEpoch;
+-    });
+-
+-    if (itor == std::end(view))
++    const auto entity = OwnershipSystem::AcceptRemoteUpdate(m_world, acMessage.Id, acMessage.OwnershipEpoch);
++    const auto* pFormIdComponent = entity ? m_world.try_get<FormIdComponent>(*entity) : nullptr;
++    if (!pFormIdComponent)
+         return;
+ 
+-    auto& formIdComponent = view.get<FormIdComponent>(*itor);
+-    Actor* const pActor = Cast<Actor>(TESForm::GetById(formIdComponent.Id));
++    Actor* const pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id));
+ 
+     if (!pActor)
+         return;
+@@ -351,19 +345,12 @@ void ActorValueService::OnActorValueChanges(const NotifyActorValueChanges& acMes
+ 
+ void ActorValueService::OnActorMaxValueChanges(const NotifyActorMaxValueChanges& acMessage) const noexcept
+ {
+-    auto view = m_world.view<FormIdComponent, RemoteComponent>();
+-
+-    const auto it = std::find_if(std::begin(view), std::end(view), [&acMessage, view](entt::entity entity)
+-    {
+-        const auto& remote = view.get<RemoteComponent>(entity);
+-        return remote.Id == acMessage.Id && acMessage.OwnershipEpoch != 0 && remote.OwnershipEpoch == acMessage.OwnershipEpoch;
+-    });
+-
+-    if (it == std::end(view))
++    const auto entity = OwnershipSystem::AcceptRemoteUpdate(m_world, acMessage.Id, acMessage.OwnershipEpoch);
++    const auto* pFormIdComponent = entity ? m_world.try_get<FormIdComponent>(*entity) : nullptr;
++    if (!pFormIdComponent)
+         return;
+ 
+-    auto& formIdComponent = view.get<FormIdComponent>(*it);
+-    Actor* pActor = Cast<Actor>(TESForm::GetById(formIdComponent.Id));
++    Actor* pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id));
+ 
+     if (!pActor)
+         return;
+@@ -381,15 +368,9 @@ void ActorValueService::OnActorMaxValueChanges(const NotifyActorMaxValueChanges&
+ 
+ void ActorValueService::OnDeathStateChange(const NotifyDeathStateChange& acMessage) const noexcept
+ {
+-    auto view = m_world.view<FormIdComponent, RemoteComponent>();
+-
+-    const auto it = std::find_if(std::begin(view), std::end(view), [&acMessage, view](entt::entity entity)
+-    {
+-        const auto& remote = view.get<RemoteComponent>(entity);
+-        return remote.Id == acMessage.Id && acMessage.OwnershipEpoch != 0 && remote.OwnershipEpoch == acMessage.OwnershipEpoch;
+-    });
+-
+-    if (it == std::end(view))
++    const auto entity = OwnershipSystem::AcceptRemoteUpdate(m_world, acMessage.Id, acMessage.OwnershipEpoch);
++    const auto* pFormIdComponent = entity ? m_world.try_get<FormIdComponent>(*entity) : nullptr;
++    if (!pFormIdComponent)
+     {
+         const auto cEntity = Utils::FindEntityByServerId(acMessage.Id);
+         spdlog::info(
+@@ -398,8 +379,7 @@ void ActorValueService::OnDeathStateChange(const NotifyDeathStateChange& acMessa
+         return;
+     }
+ 
+-    auto& formIdComponent = view.get<FormIdComponent>(*it);
+-    Actor* pActor = Cast<Actor>(TESForm::GetById(formIdComponent.Id));
++    Actor* pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id));
+ 
+     if (!pActor)
+         return;
+diff --git a/Code/client/Services/Generic/CharacterService.cpp b/Code/client/Services/Generic/CharacterService.cpp
+index 7d3ac21af..3741af843 100644
+--- a/Code/client/Services/Generic/CharacterService.cpp
++++ b/Code/client/Services/Generic/CharacterService.cpp
+@@ -4,6 +4,7 @@
+ #include <Services/PartyService.h>
+ 
+ #include <Services/CharacterService.h>
++#include <Services/InventoryService.h>
+ #include <Services/QuestService.h>
+ #include <Services/TransportService.h>
+ 
+@@ -22,6 +23,7 @@
+ #include <Systems/CacheSystem.h>
+ #include <Systems/FaceGenSystem.h>
+ #include <Systems/LeveledNpcSystem.h>
++#include <Systems/OwnershipSystem.h>
+ 
+ #include <Events/ActorAddedEvent.h>
+ #include <Events/ActorRemovedEvent.h>
+@@ -51,6 +53,7 @@
+ #include <Messages/RequestOwnershipTransfer.h>
+ #include <Messages/NotifyOwnershipTransfer.h>
+ #include <Messages/RequestOwnershipClaim.h>
++#include <Messages/RequestInventorySnapshot.h>
+ #include <Messages/MountRequest.h>
+ #include <Messages/NotifyMount.h>
+ #include <Messages/NewPackageRequest.h>
+@@ -137,6 +140,8 @@ void CharacterService::ReconcileActorData(
+         pWaitingFor3D->SpawnRequest.IsDead = acActorData.IsDead;
+         pWaitingFor3D->SpawnRequest.IsWeaponDrawn = acActorData.IsWeaponDrawn;
+         pWaitingFor3D->SpawnRequest.OwnershipEpoch = aOwnershipEpoch;
++        // The server's inventory already contains them
++        pWaitingFor3D->PendingEquipmentChanges.clear();
+     }
+ 
+     if (!apActor)
+@@ -465,6 +470,20 @@ void CharacterService::OnAssignCharacter(const AssignCharacterResponse& acMessag
+         localComponent.IsDead = acMessage.IsDead;
+         localComponent.IsWeaponDrawn = acMessage.IsWeaponDrawn;
+         pActor->GetExtension()->SetRemote(false);
++
++        // The hooks can't send inventory changes without a LocalComponent, so anything that changed while the request was
++        // in flight (e.g. the outfit being equipped as the actor loads) is missing on the server. Send the whole inventory.
++        const Inventory currentInventory = pActor->GetActorInventory();
++        if (currentInventory.Entries != acMessage.CurrentInventory.Entries || currentInventory.CurrentMagicEquipment != acMessage.CurrentInventory.CurrentMagicEquipment)
++        {
++            spdlog::info("Inventory of local actor {:X} changed while its assignment was in flight, sending it to the server", pActor->formID);
++
++            RequestInventorySnapshot request{};
++            request.ServerId = acMessage.ServerId;
++            request.OwnershipEpoch = acMessage.OwnershipEpoch;
++            request.CurrentInventory = currentInventory;
++            m_transport.Send(request);
++        }
+     }
+     else
+     {
+@@ -505,7 +524,35 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage)
+ 
+     if (remoteItor != std::end(remoteView))
+     {
+-        spdlog::warn("Character with remote id {:X} is already spawned.", acMessage.ServerId);
++        auto& remoteComponent = remoteView.get<RemoteComponent>(*remoteItor);
++        if (acMessage.OwnershipEpoch <= remoteComponent.OwnershipEpoch)
++        {
++            spdlog::warn("Character with remote id {:X} is already spawned.", acMessage.ServerId);
++            return;
++        }
++
++        // A transfer was missed, so the updates relayed since then were dropped as stale. Catch up from the spawn state.
++        spdlog::info("Adopting ownership epoch {} for spawned actor {:X}, the transfer from epoch {} was missed", acMessage.OwnershipEpoch, acMessage.ServerId, remoteComponent.OwnershipEpoch);
++        remoteComponent.OwnershipEpoch = acMessage.OwnershipEpoch;
++
++        InventoryService::ApplyRemoteInventory(m_world, *remoteItor, acMessage.InventoryContent);
++
++        if (auto* pWaitingFor3D = m_world.try_get<WaitingFor3D>(*remoteItor))
++        {
++            pWaitingFor3D->SpawnRequest.InitialActorValues = acMessage.InitialActorValues;
++            pWaitingFor3D->SpawnRequest.IsDead = acMessage.IsDead;
++            pWaitingFor3D->SpawnRequest.OwnershipEpoch = acMessage.OwnershipEpoch;
++        }
++        else if (const auto* pFormIdComponent = m_world.try_get<FormIdComponent>(*remoteItor))
++        {
++            if (Actor* pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id)))
++            {
++                pActor->SetActorValues(acMessage.InitialActorValues);
++                if (!acMessage.IsPlayer && pActor->IsDead() != acMessage.IsDead)
++                    acMessage.IsDead ? pActor->Kill() : pActor->Respawn();
++            }
++        }
++
+         return;
+     }
+ 
+@@ -758,14 +805,7 @@ void CharacterService::OnOwnershipTransfer(const NotifyOwnershipTransfer& acMess
+     if (entity && !m_world.any_of<LocalComponent, RemoteComponent>(*entity))
+         entity.reset();
+ 
+-    uint32_t currentEpoch = 0;
+-    if (entity)
+-    {
+-        if (const auto* pLocalComponent = m_world.try_get<LocalComponent>(*entity))
+-            currentEpoch = pLocalComponent->OwnershipEpoch;
+-        else if (const auto* pRemoteComponent = m_world.try_get<RemoteComponent>(*entity))
+-            currentEpoch = pRemoteComponent->OwnershipEpoch;
+-    }
++    const uint32_t currentEpoch = entity ? OwnershipSystem::GetOwnershipEpoch(m_world, *entity) : 0;
+ 
+     if (currentEpoch != 0 && acMessage.OwnershipEpoch <= currentEpoch)
+     {
+@@ -863,26 +903,48 @@ void CharacterService::OnOwnershipTransfer(const NotifyOwnershipTransfer& acMess
+         ApplyLeveledNpcPick(pActor, acMessage.LeveledNpcPickId);
+ 
+     spdlog::info("Actor {:X} is now owned by player {:X} at epoch {}", acMessage.ServerId, acMessage.OwnerPlayerId, acMessage.OwnershipEpoch);
++
++    // The leader owns every actor it has loaded. It gets here when an actor went to someone else while the leader wasn't
++    // ready for it, or when a stale claim was answered with the current owner. Without 3D the grant would only be declined.
++    if (pFormIdComponent && pActor && pActor->GetNiNode() && !m_world.all_of<WaitingFor3D>(cEntity))
++        ProcessNewEntity(cEntity);
+ }
+ 
+ void CharacterService::OnRemoveCharacter(const NotifyRemoveCharacter& acMessage) const noexcept
+ {
+-    auto view = m_world.view<RemoteComponent>();
++    const auto entity = Utils::FindEntityByServerId(acMessage.ServerId);
++    if (!entity || !m_world.any_of<LocalComponent, RemoteComponent>(*entity))
++        return;
+ 
+-    const auto itor = std::find_if(std::begin(view), std::end(view), [id = acMessage.ServerId, view](entt::entity entity) { return view.get<RemoteComponent>(entity).Id == id; });
++    const entt::entity cEntity = *entity;
++    const auto* pFormIdComponent = m_world.try_get<FormIdComponent>(cEntity);
++    Actor* pActor = pFormIdComponent ? Cast<Actor>(TESForm::GetById(pFormIdComponent->Id)) : nullptr;
+ 
+-    if (itor != std::end(view))
++    if (m_world.all_of<LocalComponent>(cEntity))
+     {
+-        if (auto* pFormIdComponent = m_world.try_get<FormIdComponent>(*itor))
++        // The server only drops an actor once nobody accepts it, so we can still be holding it as local when our assignment
++        // request was answered after we had declined the same grant. Streaming it under the old id would sync nothing.
++        spdlog::warn("Server removed actor {:X} while it is still owned locally", acMessage.ServerId);
++        m_world.remove<LocalAnimationComponent, LocalComponent>(cEntity);
++    }
++    else
++    {
++        if (pActor && pActor->IsTemporary())
+         {
+-            Actor* pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id));
+-            if (pActor && pActor->IsTemporary())
+-                CharacterService::DeleteTempActor(pFormIdComponent->Id);
+-            else if (pActor)
+-                pActor->GetExtension()->SetRemote(false);
++            CharacterService::DeleteTempActor(pActor->formID);
++            pActor = nullptr;
+         }
++        else if (pActor)
++            pActor->GetExtension()->SetRemote(false);
+ 
+-        DeleteRemoteEntityComponents(*itor);
++        DeleteRemoteEntityComponents(cEntity);
++    }
++
++    // Nobody owns the actor on the server anymore, so if it is still loaded here, ask for it instead of running it unsynced.
++    if (pActor && pActor->GetNiNode() && !pActor->GetExtension()->IsPlayer())
++    {
++        spdlog::info("Requesting assignment of actor {:X} after the server removed it, server id: {:X}", pActor->formID, acMessage.ServerId);
++        ProcessNewEntity(cEntity);
+     }
+ }
+ 
+@@ -1947,6 +2009,17 @@ void CharacterService::RunRemoteUpdates() noexcept
+         pActor->SetActorInventory(waitingFor3D.SpawnRequest.InventoryContent);
+         pActor->SetFactions(waitingFor3D.SpawnRequest.FactionsContent);
+ 
++        const auto& inventoryEntries = waitingFor3D.SpawnRequest.InventoryContent.Entries;
++        for (const auto& change : waitingFor3D.PendingEquipmentChanges)
++        {
++            // Items removed again before the 3D loaded are gone from the inventory, don't equip them back
++            const bool isInventoryItem = !change.IsSpell && !change.IsShout;
++            if (isInventoryItem && std::none_of(inventoryEntries.begin(), inventoryEntries.end(), [&change](const auto& acEntry) { return acEntry.BaseId == change.ItemId && acEntry.Count > 0; }))
++                continue;
++
++            InventoryService::ApplyEquipmentChange(pActor, change);
++        }
++
+         if (!waitingFor3D.SpawnRequest.ActionsToReplay.Actions.empty())
+         {
+             pActor->LoadAnimationVariables(waitingFor3D.SpawnRequest.ActionsToReplay.Actions[0].Variables);
+diff --git a/Code/client/Services/Generic/InventoryService.cpp b/Code/client/Services/Generic/InventoryService.cpp
+index 8d9f2c78c..824c60b5a 100644
+--- a/Code/client/Services/Generic/InventoryService.cpp
++++ b/Code/client/Services/Generic/InventoryService.cpp
+@@ -6,6 +6,7 @@
+ #include <Messages/NotifyInventoryChanges.h>
+ #include <Messages/RequestEquipmentChanges.h>
+ #include <Messages/NotifyEquipmentChanges.h>
++#include <Messages/NotifyInventorySnapshot.h>
+ #include <Messages/DrawWeaponRequest.h>
+ #include <Messages/NotifyDrawWeapon.h>
+ 
+@@ -14,6 +15,7 @@
+ #include <Events/EquipmentChangeEvent.h>
+ 
+ #include <World.h>
++#include <Systems/OwnershipSystem.h>
+ #include <Games/Skyrim/Interface/UI.h>
+ #include <PlayerCharacter.h>
+ #include <Forms/TESObjectCELL.h>
+@@ -37,6 +39,7 @@ InventoryService::InventoryService(World& aWorld, entt::dispatcher& aDispatcher,
+     m_equipmentConnection = m_dispatcher.sink<EquipmentChangeEvent>().connect<&InventoryService::OnEquipmentChangeEvent>(this);
+     m_inventoryChangeConnection = m_dispatcher.sink<NotifyInventoryChanges>().connect<&InventoryService::OnNotifyInventoryChanges>(this);
+     m_equipmentChangeConnection = m_dispatcher.sink<NotifyEquipmentChanges>().connect<&InventoryService::OnNotifyEquipmentChanges>(this);
++    m_inventorySnapshotConnection = m_dispatcher.sink<NotifyInventorySnapshot>().connect<&InventoryService::OnNotifyInventorySnapshot>(this);
+ }
+ 
+ void InventoryService::OnUpdate(const UpdateEvent& acUpdateEvent) noexcept
+@@ -57,26 +60,22 @@ void InventoryService::OnInventoryChangeEvent(const InventoryChangeEvent& acEven
+         return;
+ 
+     uint32_t serverId = 0;
+-    if (acEvent.OwnershipEpoch != 0)
++    uint32_t ownershipEpoch = 0;
++    if (Cast<Actor>(TESForm::GetById(acEvent.FormId)))
+     {
+-        const auto* pLocalComponent = m_world.try_get<LocalComponent>(*iter);
+-        const auto* pRemoteComponent = m_world.try_get<RemoteComponent>(*iter);
+-        const bool ownershipMatches = (pLocalComponent && pLocalComponent->Id == acEvent.ServerId && pLocalComponent->OwnershipEpoch == acEvent.OwnershipEpoch)
+-            || (pRemoteComponent && pRemoteComponent->Id == acEvent.ServerId && pRemoteComponent->OwnershipEpoch == acEvent.OwnershipEpoch);
+-
+-        if (!ownershipMatches)
++        // The player's own changes to someone else's actor (looting, pickpocketing) are relayed to its owner
++        const auto ownership = OwnershipSystem::GetOutgoingOwnership(m_world, *iter, acEvent.IsPlayerTransfer);
++        if (!ownership)
+         {
+-            spdlog::debug("Discarded an inventory change for actor {:X} because ownership changed after it was queued (epoch {})", acEvent.ServerId, acEvent.OwnershipEpoch);
++            spdlog::debug("Discarded an inventory change for actor {:X} that isn't owned locally (item {:X}, count {})", acEvent.FormId, acEvent.Item.BaseId.BaseId, acEvent.Item.Count);
+             return;
+         }
+ 
+-        serverId = acEvent.ServerId;
++        serverId = ownership->ServerId;
++        ownershipEpoch = ownership->OwnershipEpoch;
+     }
+     else
+     {
+-        if (Cast<Actor>(TESForm::GetById(acEvent.FormId)))
+-            return;
+-
+         const std::optional<uint32_t> serverIdRes = Utils::GetServerId(*iter);
+         if (!serverIdRes)
+         {
+@@ -89,7 +88,7 @@ void InventoryService::OnInventoryChangeEvent(const InventoryChangeEvent& acEven
+ 
+     RequestInventoryChanges request;
+     request.ServerId = serverId;
+-    request.OwnershipEpoch = acEvent.OwnershipEpoch;
++    request.OwnershipEpoch = ownershipEpoch;
+     request.Item = acEvent.Item;
+     request.Drop = acEvent.Drop;
+     request.UpdateClients = acEvent.UpdateClients;
+@@ -111,10 +110,10 @@ void InventoryService::OnEquipmentChangeEvent(const EquipmentChangeEvent& acEven
+     if (iter == std::end(view))
+         return;
+ 
+-    const auto* pLocalComponent = m_world.try_get<LocalComponent>(*iter);
+-    if (acEvent.OwnershipEpoch == 0 || !pLocalComponent || pLocalComponent->Id != acEvent.ServerId || pLocalComponent->OwnershipEpoch != acEvent.OwnershipEpoch)
++    const auto ownership = OwnershipSystem::GetOutgoingOwnership(m_world, *iter, false);
++    if (!ownership)
+     {
+-        spdlog::debug("Discarded an equipment change for actor {:X} because ownership changed after it was queued (epoch {})", acEvent.ServerId, acEvent.OwnershipEpoch);
++        spdlog::debug("Discarded an equipment change for actor {:X} that isn't owned locally (item {:X})", acEvent.ActorId, acEvent.ItemId);
+         return;
+     }
+ 
+@@ -125,8 +124,8 @@ void InventoryService::OnEquipmentChangeEvent(const EquipmentChangeEvent& acEven
+     auto& modSystem = World::Get().GetModSystem();
+ 
+     RequestEquipmentChanges request;
+-    request.ServerId = acEvent.ServerId;
+-    request.OwnershipEpoch = acEvent.OwnershipEpoch;
++    request.ServerId = ownership->ServerId;
++    request.OwnershipEpoch = ownership->OwnershipEpoch;
+ 
+     if (!modSystem.GetServerModId(acEvent.EquipSlotId, request.EquipSlotId))
+         return;
+@@ -151,26 +150,25 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
+     {
+         Actor* pActor = nullptr;
+ 
+-        auto remoteView = m_world.view<RemoteComponent, FormIdComponent>(entt::exclude<LocalComponent>);
+-        const auto remoteIt = std::find_if(remoteView.begin(), remoteView.end(), [remoteView, &acMessage](const entt::entity aEntity)
++        const auto remoteEntity = OwnershipSystem::AcceptRemoteUpdate(m_world, acMessage.ServerId, acMessage.OwnershipEpoch);
++        if (remoteEntity)
+         {
+-            const auto& remoteComponent = remoteView.get<RemoteComponent>(aEntity);
+-            return remoteComponent.Id == acMessage.ServerId && remoteComponent.OwnershipEpoch == acMessage.OwnershipEpoch;
+-        });
+-
+-        if (remoteIt != remoteView.end())
+-            pActor = Cast<Actor>(TESForm::GetById(remoteView.get<FormIdComponent>(*remoteIt).Id));
+-        else
+-        {
+-            auto localView = m_world.view<LocalComponent, FormIdComponent>();
+-            const auto localIt = std::find_if(localView.begin(), localView.end(), [localView, &acMessage](const entt::entity aEntity)
++            // The spawn request's inventory replaces the actor's once its 3D loads, so the change has to go there too
++            if (auto* pWaitingFor3D = m_world.try_get<WaitingFor3D>(*remoteEntity))
+             {
+-                const auto& localComponent = localView.get<LocalComponent>(aEntity);
+-                return localComponent.Id == acMessage.ServerId && localComponent.OwnershipEpoch == acMessage.OwnershipEpoch;
+-            });
++                pWaitingFor3D->SpawnRequest.InventoryContent.AddOrRemoveEntry(acMessage.Item);
++                if (!acMessage.Drop)
++                    return;
++            }
+ 
+-            if (localIt != localView.end())
+-                pActor = Cast<Actor>(TESForm::GetById(localView.get<FormIdComponent>(*localIt).Id));
++            if (const auto* pFormIdComponent = m_world.try_get<FormIdComponent>(*remoteEntity))
++                pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id));
++        }
++        else if (const auto localEntity = OwnershipSystem::AcceptOwnerUpdate(m_world, acMessage.ServerId, acMessage.OwnershipEpoch))
++        {
++            // Remote interactions with our own actor, e.g. a player looting it, are relayed back to the owner.
++            if (const auto* pFormIdComponent = m_world.try_get<FormIdComponent>(*localEntity))
++                pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id));
+         }
+ 
+         if (!pActor)
+@@ -199,20 +197,30 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
+ 
+ void InventoryService::OnNotifyEquipmentChanges(const NotifyEquipmentChanges& acMessage) noexcept
+ {
+-    auto view = m_world.view<RemoteComponent, FormIdComponent>(entt::exclude<LocalComponent>);
+-    const auto it = std::find_if(view.begin(), view.end(), [view, &acMessage](const entt::entity aEntity)
+-    {
+-        const auto& remoteComponent = view.get<RemoteComponent>(aEntity);
+-        return remoteComponent.Id == acMessage.ServerId && remoteComponent.OwnershipEpoch == acMessage.OwnershipEpoch;
+-    });
+-    if (it == view.end())
++    const auto entity = OwnershipSystem::AcceptRemoteUpdate(m_world, acMessage.ServerId, acMessage.OwnershipEpoch);
++    if (!entity)
+     {
+         spdlog::debug("Discarded an equipment update for actor {:X} because epoch {} is no longer current", acMessage.ServerId, acMessage.OwnershipEpoch);
+         return;
+     }
+ 
+-    Actor* pActor = Cast<Actor>(TESForm::GetById(view.get<FormIdComponent>(*it).Id));
+-    if (!pActor)
++    // Equipping before the 3D loads would be undone by the spawn request's inventory
++    if (auto* pWaitingFor3D = m_world.try_get<WaitingFor3D>(*entity))
++    {
++        pWaitingFor3D->PendingEquipmentChanges.push_back(acMessage);
++        return;
++    }
++
++    const auto* pFormIdComponent = m_world.try_get<FormIdComponent>(*entity);
++    if (!pFormIdComponent)
++        return;
++
++    ApplyEquipmentChange(Cast<Actor>(TESForm::GetById(pFormIdComponent->Id)), acMessage);
++}
++
++void InventoryService::ApplyEquipmentChange(Actor* apActor, const NotifyEquipmentChanges& acMessage) noexcept
++{
++    if (!apActor)
+         return;
+ 
+     auto& modSystem = World::Get().GetModSystem();
+@@ -238,18 +246,18 @@ void InventoryService::OnNotifyEquipmentChanges(const NotifyEquipmentChanges& ac
+     if (acMessage.IsSpell)
+     {
+         if (acMessage.Unequip)
+-            pEquipManager->UnEquipSpell(pActor, pItem, slotId);
++            pEquipManager->UnEquipSpell(apActor, pItem, slotId);
+         else
+-            pEquipManager->EquipSpell(pActor, pItem, slotId);
++            pEquipManager->EquipSpell(apActor, pItem, slotId);
+ 
+         return;
+     }
+     else if (acMessage.IsShout)
+     {
+         if (acMessage.Unequip)
+-            pEquipManager->UnEquipShout(pActor, pItem);
++            pEquipManager->UnEquipShout(apActor, pItem);
+         else
+-            pEquipManager->EquipShout(pActor, pItem);
++            pEquipManager->EquipShout(apActor, pItem);
+ 
+         return;
+     }
+@@ -257,7 +265,7 @@ void InventoryService::OnNotifyEquipmentChanges(const NotifyEquipmentChanges& ac
+     // TODO: ExtraData necessary? probably
+     if (acMessage.Unequip)
+     {
+-        pEquipManager->UnEquip(pActor, pItem, nullptr, acMessage.Count, pEquipSlot, false, true, false, false, nullptr);
++        pEquipManager->UnEquip(apActor, pItem, nullptr, acMessage.Count, pEquipSlot, false, true, false, false, nullptr);
+     }
+     else
+     {
+@@ -265,28 +273,60 @@ void InventoryService::OnNotifyEquipmentChanges(const NotifyEquipmentChanges& ac
+         Inventory wornArmor{};
+         if (pItem->formType == FormType::Armor)
+         {
+-            wornArmor = pActor->GetWornArmor();
++            wornArmor = apActor->GetWornArmor();
+             for (const auto& armor : wornArmor.Entries)
+             {
+                 uint32_t armorId = modSystem.GetGameId(armor.BaseId);
+                 TESForm* pArmor = TESForm::GetById(armorId);
+                 if (pArmor)
+-                    pEquipManager->UnEquip(pActor, pArmor, nullptr, 1, pEquipSlot, false, true, false, false, nullptr);
++                    pEquipManager->UnEquip(apActor, pArmor, nullptr, 1, pEquipSlot, false, true, false, false, nullptr);
+             }
+         }
+ 
+-        pEquipManager->Equip(pActor, pItem, nullptr, acMessage.Count, pEquipSlot, false, true, false, false);
++        pEquipManager->Equip(apActor, pItem, nullptr, acMessage.Count, pEquipSlot, false, true, false, false);
+ 
+         for (const auto& armor : wornArmor.Entries)
+         {
+             uint32_t armorId = modSystem.GetGameId(armor.BaseId);
+             TESForm* pArmor = TESForm::GetById(armorId);
+             if (pArmor)
+-                pEquipManager->Equip(pActor, pArmor, nullptr, 1, pEquipSlot, false, true, false, false);
++                pEquipManager->Equip(apActor, pArmor, nullptr, 1, pEquipSlot, false, true, false, false);
+         }
+     }
+ }
+ 
++void InventoryService::OnNotifyInventorySnapshot(const NotifyInventorySnapshot& acMessage) noexcept
++{
++    const auto entity = OwnershipSystem::AcceptRemoteUpdate(m_world, acMessage.ServerId, acMessage.OwnershipEpoch);
++    if (!entity)
++    {
++        spdlog::debug("Discarded an inventory snapshot for actor {:X} because epoch {} is no longer current", acMessage.ServerId, acMessage.OwnershipEpoch);
++        return;
++    }
++
++    ApplyRemoteInventory(m_world, *entity, acMessage.CurrentInventory);
++}
++
++void InventoryService::ApplyRemoteInventory(World& aWorld, const entt::entity aEntity, const Inventory& acInventory) noexcept
++{
++    // The spawn request's inventory is applied once the 3D loads, anything applied before that would be overwritten
++    if (auto* pWaitingFor3D = aWorld.try_get<WaitingFor3D>(aEntity))
++    {
++        pWaitingFor3D->SpawnRequest.InventoryContent = acInventory;
++        pWaitingFor3D->PendingEquipmentChanges.clear();
++        return;
++    }
++
++    const auto* pFormIdComponent = aWorld.try_get<FormIdComponent>(aEntity);
++    Actor* pActor = pFormIdComponent ? Cast<Actor>(TESForm::GetById(pFormIdComponent->Id)) : nullptr;
++    if (!pActor || !pActor->GetNiNode())
++        return;
++
++    const Inventory currentInventory = pActor->GetActorInventory();
++    if (currentInventory.Entries != acInventory.Entries || currentInventory.CurrentMagicEquipment != acInventory.CurrentMagicEquipment)
++        pActor->SetActorInventory(acInventory);
++}
++
+ void InventoryService::RunWeaponStateUpdates() noexcept
+ {
+     if (!m_transport.IsConnected())
+diff --git a/Code/client/Services/InventoryService.h b/Code/client/Services/InventoryService.h
+index cff53bb5f..dae827c65 100644
+--- a/Code/client/Services/InventoryService.h
++++ b/Code/client/Services/InventoryService.h
+@@ -9,6 +9,9 @@ struct NotifyInventoryChanges;
+ struct InventoryChangeEvent;
+ struct EquipmentChangeEvent;
+ struct NotifyEquipmentChanges;
++struct NotifyInventorySnapshot;
++struct Inventory;
++struct Actor;
+ 
+ /**
+  * @brief Manages inventories of actors and containers.
+@@ -49,6 +52,19 @@ struct InventoryService
+      * @brief Applies equipment changes sent by the server.
+      */
+     void OnNotifyEquipmentChanges(const NotifyEquipmentChanges& acMessage) noexcept;
++    /**
++     * @brief Applies an owner's full inventory to a remote actor.
++     */
++    void OnNotifyInventorySnapshot(const NotifyInventorySnapshot& acMessage) noexcept;
++
++    /**
++     * @brief Applies a full inventory from the server to a remote actor, or to its pending spawn if its 3D isn't loaded yet.
++     */
++    static void ApplyRemoteInventory(World& aWorld, entt::entity aEntity, const Inventory& acInventory) noexcept;
++    /**
++     * @brief Applies an equipment change relayed from an actor's owner.
++     */
++    static void ApplyEquipmentChange(Actor* apActor, const NotifyEquipmentChanges& acMessage) noexcept;
+ 
+ private:
+     /**
+@@ -66,4 +82,5 @@ struct InventoryService
+     entt::scoped_connection m_equipmentConnection;
+     entt::scoped_connection m_inventoryChangeConnection;
+     entt::scoped_connection m_equipmentChangeConnection;
++    entt::scoped_connection m_inventorySnapshotConnection;
+ };
+diff --git a/Code/client/Systems/OwnershipSystem.cpp b/Code/client/Systems/OwnershipSystem.cpp
+new file mode 100644
+index 000000000..000f4bcbd
+--- /dev/null
++++ b/Code/client/Systems/OwnershipSystem.cpp
+@@ -0,0 +1,70 @@
++#include <TiltedOnlinePCH.h>
++
++#include <Systems/OwnershipSystem.h>
++#include <World.h>
++
++std::optional<entt::entity> OwnershipSystem::AcceptRemoteUpdate(World& aWorld, const uint32_t aServerId, const uint32_t aOwnershipEpoch) noexcept
++{
++    if (aOwnershipEpoch == 0)
++        return std::nullopt;
++
++    auto view = aWorld.view<RemoteComponent>(entt::exclude<LocalComponent>);
++    const auto it = std::find_if(view.begin(), view.end(), [view, aServerId](const entt::entity aEntity) { return view.get<RemoteComponent>(aEntity).Id == aServerId; });
++    if (it == view.end())
++        return std::nullopt;
++
++    auto& remoteComponent = view.get<RemoteComponent>(*it);
++    if (aOwnershipEpoch < remoteComponent.OwnershipEpoch)
++        return std::nullopt;
++
++    if (aOwnershipEpoch > remoteComponent.OwnershipEpoch)
++    {
++        spdlog::info("Adopting ownership epoch {} for remote actor {:X}, the transfer from epoch {} was missed", aOwnershipEpoch, aServerId, remoteComponent.OwnershipEpoch);
++        remoteComponent.OwnershipEpoch = aOwnershipEpoch;
++    }
++
++    return *it;
++}
++
++std::optional<entt::entity> OwnershipSystem::AcceptOwnerUpdate(World& aWorld, const uint32_t aServerId, const uint32_t aOwnershipEpoch) noexcept
++{
++    if (aOwnershipEpoch == 0)
++        return std::nullopt;
++
++    auto view = aWorld.view<LocalComponent>();
++    const auto it = std::find_if(view.begin(), view.end(), [view, aServerId, aOwnershipEpoch](const entt::entity aEntity)
++    {
++        const auto& localComponent = view.get<LocalComponent>(aEntity);
++        return localComponent.Id == aServerId && localComponent.OwnershipEpoch == aOwnershipEpoch;
++    });
++
++    if (it == view.end())
++        return std::nullopt;
++
++    return *it;
++}
++
++std::optional<OwnershipSystem::Ownership> OwnershipSystem::GetOutgoingOwnership(World& aWorld, const entt::entity aEntity, const bool aAllowRemote) noexcept
++{
++    if (const auto* pLocalComponent = aWorld.try_get<LocalComponent>(aEntity); pLocalComponent && pLocalComponent->OwnershipEpoch != 0)
++        return Ownership{pLocalComponent->Id, pLocalComponent->OwnershipEpoch};
++
++    if (!aAllowRemote)
++        return std::nullopt;
++
++    if (const auto* pRemoteComponent = aWorld.try_get<RemoteComponent>(aEntity); pRemoteComponent && pRemoteComponent->OwnershipEpoch != 0)
++        return Ownership{pRemoteComponent->Id, pRemoteComponent->OwnershipEpoch};
++
++    return std::nullopt;
++}
++
++uint32_t OwnershipSystem::GetOwnershipEpoch(World& aWorld, const entt::entity aEntity) noexcept
++{
++    if (const auto* pLocalComponent = aWorld.try_get<LocalComponent>(aEntity))
++        return pLocalComponent->OwnershipEpoch;
++
++    if (const auto* pRemoteComponent = aWorld.try_get<RemoteComponent>(aEntity))
++        return pRemoteComponent->OwnershipEpoch;
++
++    return 0;
++}
+diff --git a/Code/client/Systems/OwnershipSystem.h b/Code/client/Systems/OwnershipSystem.h
+new file mode 100644
+index 000000000..f2742d012
+--- /dev/null
++++ b/Code/client/Systems/OwnershipSystem.h
+@@ -0,0 +1,40 @@
++#pragma once
++
++#include <optional>
++
++struct World;
++
++/**
++ * @brief Ownership epoch rules for actors, shared by the services that send and apply owner updates.
++ *
++ * The server only accepts and relays updates from an actor's current owner at its current epoch.
++ */
++struct OwnershipSystem
++{
++    struct Ownership
++    {
++        uint32_t ServerId{};
++        uint32_t OwnershipEpoch{};
++    };
++
++    /**
++     * @brief Returns the remote entity a relayed owner update applies to, or nothing if its epoch is stale.
++     *
++     * A newer epoch means this client missed the ownership transfer, so it is adopted instead of dropping every later update.
++     */
++    static std::optional<entt::entity> AcceptRemoteUpdate(World& aWorld, uint32_t aServerId, uint32_t aOwnershipEpoch) noexcept;
++    /**
++     * @brief Returns the local entity a relayed update for one of our own actors applies to, e.g. another player looting it.
++     */
++    static std::optional<entt::entity> AcceptOwnerUpdate(World& aWorld, uint32_t aServerId, uint32_t aOwnershipEpoch) noexcept;
++    /**
++     * @brief Returns the server id and epoch to send a local change to an actor with, or nothing if it isn't ours to send.
++     *
++     * @param aAllowRemote Also allows actors owned by someone else, for changes the local player makes to them (looting, pickpocketing).
++     */
++    static std::optional<Ownership> GetOutgoingOwnership(World& aWorld, entt::entity aEntity, bool aAllowRemote) noexcept;
++    /**
++     * @brief Returns the ownership epoch this client knows for the actor, or 0 if it is neither local nor remote.
++     */
++    static uint32_t GetOwnershipEpoch(World& aWorld, entt::entity aEntity) noexcept;
++};
+diff --git a/Code/client/Utils.cpp b/Code/client/Utils.cpp
+index ed04a809c..2893b60b5 100644
+--- a/Code/client/Utils.cpp
++++ b/Code/client/Utils.cpp
+@@ -54,34 +54,6 @@ std::optional<entt::entity> FindEntityByServerId(const uint32_t aServerId) noexc
+     return std::nullopt;
+ }
+ 
+-std::optional<ActorOwnershipToken> GetLocalOwnershipToken(const uint32_t aFormId) noexcept
+-{
+-    auto view = World::Get().view<FormIdComponent, LocalComponent>();
+-    const auto it = std::find_if(view.begin(), view.end(), [view, aFormId](const entt::entity aEntity) { return view.get<FormIdComponent>(aEntity).Id == aFormId; });
+-    if (it == view.end())
+-        return std::nullopt;
+-
+-    const auto& localComponent = view.get<LocalComponent>(*it);
+-    if (localComponent.OwnershipEpoch == 0)
+-        return std::nullopt;
+-
+-    return ActorOwnershipToken{localComponent.Id, localComponent.OwnershipEpoch};
+-}
+-
+-std::optional<ActorOwnershipToken> GetRemoteOwnershipToken(const uint32_t aFormId) noexcept
+-{
+-    auto view = World::Get().view<FormIdComponent, RemoteComponent>();
+-    const auto it = std::find_if(view.begin(), view.end(), [view, aFormId](const entt::entity aEntity) { return view.get<FormIdComponent>(aEntity).Id == aFormId; });
+-    if (it == view.end())
+-        return std::nullopt;
+-
+-    const auto& remoteComponent = view.get<RemoteComponent>(*it);
+-    if (remoteComponent.OwnershipEpoch == 0)
+-        return std::nullopt;
+-
+-    return ActorOwnershipToken{remoteComponent.Id, remoteComponent.OwnershipEpoch};
+-}
+-
+ void ShowHudMessage(const TiltedPhoques::String& acMessage)
+ {
+     using TShowHudMessage = void(const char*, const char*, bool);
+diff --git a/Code/client/Utils.h b/Code/client/Utils.h
+index 6d7ae5947..d7614e118 100644
+--- a/Code/client/Utils.h
++++ b/Code/client/Utils.h
+@@ -19,12 +19,6 @@ struct TESForm;
+ namespace Utils
+ {
+ 
+-struct ActorOwnershipToken
+-{
+-    uint32_t ServerId{};
+-    uint32_t OwnershipEpoch{};
+-};
+-
+ static void Assert(const char* apExpression, const char* apMessage)
+ {
+     spdlog::critical("Assertion failed ({}): {}", apExpression, apMessage);
+@@ -35,8 +29,6 @@ static void Assert(const char* apExpression, const char* apMessage)
+ 
+ std::optional<uint32_t> GetServerId(entt::entity aEntity) noexcept;
+ std::optional<entt::entity> FindEntityByServerId(uint32_t aServerId) noexcept;
+-std::optional<ActorOwnershipToken> GetLocalOwnershipToken(uint32_t aFormId) noexcept;
+-std::optional<ActorOwnershipToken> GetRemoteOwnershipToken(uint32_t aFormId) noexcept;
+ 
+ template <class T> T* GetByServerId(const uint32_t acServerId) noexcept
+ {
+diff --git a/Code/encoding/Messages/ClientMessageFactory.h b/Code/encoding/Messages/ClientMessageFactory.h
+index 4f94d6d10..3170dcec9 100644
+--- a/Code/encoding/Messages/ClientMessageFactory.h
++++ b/Code/encoding/Messages/ClientMessageFactory.h
+@@ -41,6 +41,7 @@
+ #include <Messages/RequestRespawn.h>
+ #include <Messages/SyncExperienceRequest.h>
+ #include <Messages/RequestEquipmentChanges.h>
++#include <Messages/RequestInventorySnapshot.h>
+ #include <Messages/SendChatMessageRequest.h>
+ #include <Messages/TeleportCommandRequest.h>
+ #include <Messages/SetTimeCommandRequest.h>
+@@ -66,7 +67,7 @@ struct ClientMessageFactory
+     template <class T> static auto Visit(T&& func)
+     {
+         auto s_visitor = CreateMessageVisitor<
+-            AuthenticationRequest, AssignCharacterRequest, ClientReferencesMoveRequest, EnterInteriorCellRequest, RequestInventoryChanges, RequestFactionsChanges, RequestQuestUpdate, PartyInviteRequest, PartyAcceptInviteRequest, PartyLeaveRequest, PartyCreateRequest,
++            AuthenticationRequest, AssignCharacterRequest, ClientReferencesMoveRequest, EnterInteriorCellRequest, RequestInventoryChanges, RequestInventorySnapshot, RequestFactionsChanges, RequestQuestUpdate, PartyInviteRequest, PartyAcceptInviteRequest, PartyLeaveRequest, PartyCreateRequest,
+             PartyChangeLeaderRequest, PartyKickRequest, RequestActorValueChanges, RequestActorMaxValueChanges, EnterExteriorCellRequest, RequestHealthChangeBroadcast, ActivateRequest, LockChangeRequest, AssignObjectsRequest, RequestDeathStateChange, ShiftGridCellRequest,
+             RequestOwnershipTransfer, RequestOwnershipClaim, RequestObjectInventoryChanges, SpellCastRequest, ProjectileLaunchRequest, InterruptCastRequest, AddTargetRequest, ScriptAnimationRequest, DrawWeaponRequest, MountRequest, NewPackageRequest, RequestRespawn, SyncExperienceRequest,
+             RequestEquipmentChanges, SendChatMessageRequest, TeleportCommandRequest, PlayerRespawnRequest, DialogueRequest, SubtitleRequest, PlayerDialogueRequest, PlayerLevelRequest, TeleportRequest, RequestPlayerHealthUpdate, RequestWeatherChange, RequestCurrentWeather, RequestSetWaypoint,
+diff --git a/Code/encoding/Messages/NotifyInventorySnapshot.cpp b/Code/encoding/Messages/NotifyInventorySnapshot.cpp
+new file mode 100644
+index 000000000..033363d96
+--- /dev/null
++++ b/Code/encoding/Messages/NotifyInventorySnapshot.cpp
+@@ -0,0 +1,18 @@
++#include <Messages/NotifyInventorySnapshot.h>
++#include <TiltedCore/Serialization.hpp>
++
++void NotifyInventorySnapshot::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
++{
++    Serialization::WriteVarInt(aWriter, ServerId);
++    Serialization::WriteVarInt(aWriter, OwnershipEpoch);
++    CurrentInventory.Serialize(aWriter);
++}
++
++void NotifyInventorySnapshot::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept
++{
++    ServerMessage::DeserializeRaw(aReader);
++
++    ServerId = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
++    OwnershipEpoch = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
++    CurrentInventory.Deserialize(aReader);
++}
+diff --git a/Code/encoding/Messages/NotifyInventorySnapshot.h b/Code/encoding/Messages/NotifyInventorySnapshot.h
+new file mode 100644
+index 000000000..f178b6847
+--- /dev/null
++++ b/Code/encoding/Messages/NotifyInventorySnapshot.h
+@@ -0,0 +1,26 @@
++#pragma once
++
++#include "Message.h"
++#include <Structs/Inventory.h>
++
++struct NotifyInventorySnapshot final : ServerMessage
++{
++    static constexpr ServerOpcode Opcode = kNotifyInventorySnapshot;
++
++    NotifyInventorySnapshot()
++        : ServerMessage(Opcode)
++    {
++    }
++
++    void SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept override;
++    void DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept override;
++
++    bool operator==(const NotifyInventorySnapshot& acRhs) const noexcept
++    {
++        return GetOpcode() == acRhs.GetOpcode() && ServerId == acRhs.ServerId && OwnershipEpoch == acRhs.OwnershipEpoch && CurrentInventory == acRhs.CurrentInventory;
++    }
++
++    uint32_t ServerId{};
++    uint32_t OwnershipEpoch{};
++    Inventory CurrentInventory{};
++};
+diff --git a/Code/encoding/Messages/RequestInventorySnapshot.cpp b/Code/encoding/Messages/RequestInventorySnapshot.cpp
+new file mode 100644
+index 000000000..8e7c34ed2
+--- /dev/null
++++ b/Code/encoding/Messages/RequestInventorySnapshot.cpp
+@@ -0,0 +1,18 @@
++#include <Messages/RequestInventorySnapshot.h>
++#include <TiltedCore/Serialization.hpp>
++
++void RequestInventorySnapshot::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
++{
++    Serialization::WriteVarInt(aWriter, ServerId);
++    Serialization::WriteVarInt(aWriter, OwnershipEpoch);
++    CurrentInventory.Serialize(aWriter);
++}
++
++void RequestInventorySnapshot::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept
++{
++    ClientMessage::DeserializeRaw(aReader);
++
++    ServerId = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
++    OwnershipEpoch = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
++    CurrentInventory.Deserialize(aReader);
++}
+diff --git a/Code/encoding/Messages/RequestInventorySnapshot.h b/Code/encoding/Messages/RequestInventorySnapshot.h
+new file mode 100644
+index 000000000..faf603e00
+--- /dev/null
++++ b/Code/encoding/Messages/RequestInventorySnapshot.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++#include "Message.h"
++#include <Structs/Inventory.h>
++
++struct RequestInventorySnapshot final : ClientMessage
++{
++    static constexpr ClientOpcode Opcode = kRequestInventorySnapshot;
++
++    RequestInventorySnapshot()
++        : ClientMessage(Opcode)
++    {
++    }
++
++    virtual ~RequestInventorySnapshot() = default;
++
++    void SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept override;
++    void DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept override;
++
++    bool operator==(const RequestInventorySnapshot& acRhs) const noexcept
++    {
++        return GetOpcode() == acRhs.GetOpcode() && ServerId == acRhs.ServerId && OwnershipEpoch == acRhs.OwnershipEpoch && CurrentInventory == acRhs.CurrentInventory;
++    }
++
++    uint32_t ServerId{};
++    uint32_t OwnershipEpoch{};
++    Inventory CurrentInventory{};
++};
+diff --git a/Code/encoding/Messages/ServerMessageFactory.h b/Code/encoding/Messages/ServerMessageFactory.h
+index 516878b1d..183da5733 100644
+--- a/Code/encoding/Messages/ServerMessageFactory.h
++++ b/Code/encoding/Messages/ServerMessageFactory.h
+@@ -39,6 +39,7 @@
+ #include <Messages/NotifyRespawn.h>
+ #include <Messages/NotifySyncExperience.h>
+ #include <Messages/NotifyEquipmentChanges.h>
++#include <Messages/NotifyInventorySnapshot.h>
+ #include <Messages/NotifyChatMessageBroadcast.h>
+ #include <Messages/TeleportCommandResponse.h>
+ #include <Messages/StringCacheUpdate.h>
+@@ -69,7 +70,7 @@ struct ServerMessageFactory
+     template <class T> static auto Visit(T&& func)
+     {
+         auto s_visitor = CreateMessageVisitor<
+-            AuthenticationResponse, AssignCharacterResponse, ServerReferencesMoveRequest, ServerTimeSettings, CharacterSpawnRequest, NotifyInventoryChanges, StringCacheUpdate, NotifyFactionsChanges, NotifyRemoveCharacter, NotifyQuestUpdate, NotifyPlayerList, NotifyPartyInfo, NotifyPartyInvite,
++            AuthenticationResponse, AssignCharacterResponse, ServerReferencesMoveRequest, ServerTimeSettings, CharacterSpawnRequest, NotifyInventoryChanges, NotifyInventorySnapshot, StringCacheUpdate, NotifyFactionsChanges, NotifyRemoveCharacter, NotifyQuestUpdate, NotifyPlayerList, NotifyPartyInfo, NotifyPartyInvite,
+             NotifyActorValueChanges, NotifyPartyJoined, NotifyPartyLeft, NotifyActorMaxValueChanges, NotifyHealthChangeBroadcast, NotifyActivate, NotifyLockChange, AssignObjectsResponse, NotifyDeathStateChange, NotifyOwnershipTransfer, NotifyObjectInventoryChanges, NotifySpellCast,
+             NotifyProjectileLaunch, NotifyInterruptCast, NotifyAddTarget, NotifyScriptAnimation, NotifyDrawWeapon, NotifyMount, NotifyNewPackage, NotifyRespawn, NotifySyncExperience, NotifyEquipmentChanges, NotifyChatMessageBroadcast, TeleportCommandResponse, NotifyPlayerRespawn, NotifyDialogue,
+             NotifySubtitle, NotifyPlayerDialogue, NotifyActorTeleport, NotifyPlayerLeft, NotifyPlayerJoined, NotifyDialogue, NotifySubtitle, NotifyPlayerDialogue, NotifyPlayerLevel, NotifyPlayerCellChanged, NotifyTeleport, NotifyPlayerHealthUpdate, NotifySettingsChange,
+diff --git a/Code/encoding/Opcodes.h b/Code/encoding/Opcodes.h
+index baab493cc..d7edb33d2 100644
+--- a/Code/encoding/Opcodes.h
++++ b/Code/encoding/Opcodes.h
+@@ -27,6 +27,7 @@ enum ClientOpcode : unsigned char
+     kRequestOwnershipClaim,
+     kRequestObjectInventoryChanges,
+     kRequestInventoryChanges,
++    kRequestInventorySnapshot,
+     kSpellCastRequest,
+     kInterruptCastRequest,
+     kAddTargetRequest,
+@@ -82,6 +83,7 @@ enum ServerOpcode : unsigned char
+     kNotifyOwnershipTransfer,
+     kNotifyObjectInventoryChanges,
+     kNotifyInventoryChanges,
++    kNotifyInventorySnapshot,
+     kNotifySpellCast,
+     kNotifyInterruptCast,
+     kNotifyAddTarget,
+diff --git a/Code/server/Services/CharacterService.cpp b/Code/server/Services/CharacterService.cpp
+index b23c775a5..21c4b237c 100644
+--- a/Code/server/Services/CharacterService.cpp
++++ b/Code/server/Services/CharacterService.cpp
+@@ -351,7 +351,28 @@ void CharacterService::OnOwnershipClaimRequest(const PacketEvent<RequestOwnershi
+     const entt::entity cEntity = static_cast<entt::entity>(message.ServerId);
+ 
+     if (!CanClaimOwnership(acMessage.pPlayer, cEntity, message.ExpectedOwnershipEpoch, OwnershipTransferReason::LeaderClaim))
++    {
++        // A claim from an older epoch means the leader missed a transfer and would keep claiming with it.
++        // Send it the current owner so it catches up and can claim again.
++        const auto view = m_world.view<OwnerComponent, CharacterComponent>();
++        const auto it = view.find(cEntity);
++        if (it == view.end())
++            return;
++
++        const auto& ownerComponent = view.get<OwnerComponent>(*it);
++        Player* const pOwner = ownerComponent.GetOwner();
++        if (!pOwner || pOwner == acMessage.pPlayer || message.ExpectedOwnershipEpoch >= ownerComponent.OwnershipEpoch)
++            return;
++
++        NotifyOwnershipTransfer notify{};
++        notify.ServerId = message.ServerId;
++        notify.OwnerPlayerId = pOwner->GetId();
++        notify.OwnershipEpoch = ownerComponent.OwnershipEpoch;
++        notify.CurrentActorData = BuildActorData(cEntity);
++        notify.LeveledNpcPickId = view.get<CharacterComponent>(*it).LeveledNpcPickId.Id;
++        acMessage.pPlayer->Send(notify);
+         return;
++    }
+ 
+     TransferOwnership(acMessage.pPlayer, cEntity, OwnershipTransferReason::LeaderClaim);
+ }
+diff --git a/Code/server/Services/InventoryService.cpp b/Code/server/Services/InventoryService.cpp
+index 2d7d0f079..aad91b7fd 100644
+--- a/Code/server/Services/InventoryService.cpp
++++ b/Code/server/Services/InventoryService.cpp
+@@ -7,6 +7,8 @@
+ #include <Messages/NotifyObjectInventoryChanges.h>
+ #include <Messages/RequestInventoryChanges.h>
+ #include <Messages/NotifyInventoryChanges.h>
++#include <Messages/RequestInventorySnapshot.h>
++#include <Messages/NotifyInventorySnapshot.h>
+ #include <Messages/RequestEquipmentChanges.h>
+ #include <Messages/NotifyEquipmentChanges.h>
+ #include <Messages/DrawWeaponRequest.h>
+@@ -21,6 +23,7 @@ InventoryService::InventoryService(World& aWorld, entt::dispatcher& aDispatcher)
+     : m_world(aWorld)
+ {
+     m_inventoryChangeConnection = aDispatcher.sink<PacketEvent<RequestInventoryChanges>>().connect<&InventoryService::OnInventoryChanges>(this);
++    m_inventorySnapshotConnection = aDispatcher.sink<PacketEvent<RequestInventorySnapshot>>().connect<&InventoryService::OnInventorySnapshot>(this);
+     m_equipmentChangeConnection = aDispatcher.sink<PacketEvent<RequestEquipmentChanges>>().connect<&InventoryService::OnEquipmentChanges>(this);
+     m_drawWeaponConnection = aDispatcher.sink<PacketEvent<DrawWeaponRequest>>().connect<&InventoryService::OnWeaponDrawnRequest>(this);
+ }
+@@ -96,6 +99,38 @@ void InventoryService::OnInventoryChanges(const PacketEvent<RequestInventoryChan
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+ 
++void InventoryService::OnInventorySnapshot(const PacketEvent<RequestInventorySnapshot>& acMessage) noexcept
++{
++    auto& message = acMessage.Packet;
++
++    auto view = m_world.view<InventoryComponent, OwnerComponent>();
++
++    const auto it = view.find(static_cast<entt::entity>(message.ServerId));
++
++    if (it == view.end())
++        return;
++
++    const auto& ownerComponent = view.get<OwnerComponent>(*it);
++    if (!ownerComponent.IsCurrentOwner(acMessage.pPlayer, message.OwnershipEpoch))
++    {
++        const uint32_t ownerId = ownerComponent.GetOwner() ? ownerComponent.GetOwner()->GetId() : 0;
++        spdlog::debug(
++            "Rejected inventory snapshot from player {:X} for actor {:X}; current owner is {:X} and requested epoch {} does not match {}",
++            acMessage.pPlayer->GetId(), message.ServerId, ownerId, message.OwnershipEpoch, ownerComponent.OwnershipEpoch);
++        return;
++    }
++
++    view.get<InventoryComponent>(*it).Content = message.CurrentInventory;
++
++    NotifyInventorySnapshot notify;
++    notify.ServerId = message.ServerId;
++    notify.OwnershipEpoch = message.OwnershipEpoch;
++    notify.CurrentInventory = message.CurrentInventory;
++
++    if (!GameServer::Get()->SendToPlayersInRange(notify, *it, acMessage.GetSender()))
++        spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
++}
++
+ void InventoryService::OnEquipmentChanges(const PacketEvent<RequestEquipmentChanges>& acMessage) noexcept
+ {
+     auto& message = acMessage.Packet;
+diff --git a/Code/server/Services/InventoryService.h b/Code/server/Services/InventoryService.h
+index 3e9a26f5d..9f4c6adf7 100644
+--- a/Code/server/Services/InventoryService.h
++++ b/Code/server/Services/InventoryService.h
+@@ -6,6 +6,7 @@ struct World;
+ struct UpdateEvent;
+ struct RequestObjectInventoryChanges;
+ struct RequestInventoryChanges;
++struct RequestInventorySnapshot;
+ struct RequestEquipmentChanges;
+ struct DrawWeaponRequest;
+ struct PlayerLeaveCellEvent;
+@@ -22,6 +23,10 @@ class InventoryService
+      * @brief Relays inventory changes to other clients and updates server side inventories.
+      */
+     void OnInventoryChanges(const PacketEvent<RequestInventoryChanges>& acMessage) noexcept;
++    /**
++     * @brief Replaces an actor's server side inventory with its owner's and relays it to other clients.
++     */
++    void OnInventorySnapshot(const PacketEvent<RequestInventorySnapshot>& acMessage) noexcept;
+     /**
+      * @brief Relays equipment changes to other clients and updates server side equipment.
+      */
+@@ -35,6 +40,7 @@ class InventoryService
+     World& m_world;
+ 
+     entt::scoped_connection m_inventoryChangeConnection;
++    entt::scoped_connection m_inventorySnapshotConnection;
+     entt::scoped_connection m_equipmentChangeConnection;
+     entt::scoped_connection m_drawWeaponConnection;
+ };
+diff --git a/Code/tests/encoding.cpp b/Code/tests/encoding.cpp
+index defb80841..e7c538d51 100644
+--- a/Code/tests/encoding.cpp
++++ b/Code/tests/encoding.cpp
+@@ -527,6 +527,64 @@ TEST_CASE("Packets", "[encoding.packets]")
+         REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
+         REQUIRE(*CastUnique<NotifyActionEvents>(std::move(pMessage)) == sendMessage);
+     }
++
++    GIVEN("RequestInventorySnapshot")
++    {
++        Inventory::Entry armor;
++        armor.BaseId.BaseId = 0x12E46;
++        armor.Count = 1;
++        armor.ExtraWorn = true;
++
++        Inventory::Entry gold;
++        gold.BaseId.BaseId = 0xF;
++        gold.Count = 250;
++
++        RequestInventorySnapshot sendMessage;
++        sendMessage.ServerId = 0x10042;
++        sendMessage.OwnershipEpoch = 7;
++        sendMessage.CurrentInventory.Entries = {armor, gold};
++        sendMessage.CurrentInventory.CurrentMagicEquipment.RightHandSpell.BaseId = 0x12FCD;
++
++        Buffer buff(1000);
++        Buffer::Writer writer(&buff);
++        sendMessage.Serialize(writer);
++
++        Buffer::Reader reader(&buff);
++
++        const ClientMessageFactory factory;
++        auto pMessage = factory.Extract(reader);
++
++        REQUIRE(pMessage);
++        REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
++        REQUIRE(*CastUnique<RequestInventorySnapshot>(std::move(pMessage)) == sendMessage);
++    }
++
++    GIVEN("NotifyInventorySnapshot")
++    {
++        Inventory::Entry armor;
++        armor.BaseId.BaseId = 0x12E46;
++        armor.Count = 1;
++        armor.ExtraWornLeft = true;
++
++        NotifyInventorySnapshot sendMessage;
++        sendMessage.ServerId = 0x10042;
++        sendMessage.OwnershipEpoch = 7;
++        sendMessage.CurrentInventory.Entries = {armor};
++        sendMessage.CurrentInventory.CurrentMagicEquipment.Shout.BaseId = 0x13E07;
++
++        Buffer buff(1000);
++        Buffer::Writer writer(&buff);
++        sendMessage.Serialize(writer);
++
++        Buffer::Reader reader(&buff);
++
++        const ServerMessageFactory factory;
++        auto pMessage = factory.Extract(reader);
++
++        REQUIRE(pMessage);
++        REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
++        REQUIRE(*CastUnique<NotifyInventorySnapshot>(std::move(pMessage)) == sendMessage);
++    }
+ }
+ 
+ TEST_CASE("StringCache", "[encoding.string_cache]")

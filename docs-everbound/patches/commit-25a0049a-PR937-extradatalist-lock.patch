@@ -1,0 +1,476 @@
+﻿commit 25a0049a00900b8714e105f795380caf33678012
+Author: Daniil <miredirex@gmail.com>
+Date:   Tue Oct 27 21:55:54 2026 +0300
+
+    Fix freezes caused by a leaked `ExtraDataList` lock (#937)
+    
+    ExtraDataList::GetByType locked the game's BSReadWriteLock with ST's
+    own spin-lock code. Game readers could still get in while ST held it,
+    and if one did during ST's unlock, the release was lost and the lock
+    stayed stuck at one reader. The engine's next write lock on that list
+    then spun forever and froze the game. This was seen on the player,
+    whose list ST reads every 2 s for faction sync. Lock it through the
+    engine's read/write lock functions instead.
+
+diff --git a/Code/client/Games/Primitives.cpp b/Code/client/Games/Primitives.cpp
+index eaa829e3..a021216f 100644
+--- a/Code/client/Games/Primitives.cpp
++++ b/Code/client/Games/Primitives.cpp
+@@ -17,52 +17,3 @@ bool NiRefObject::Release()
+ {
+     return InterlockedDecrement(&refCount) == 0;
+ }
+-
+-void BSRecursiveLock::Lock()
+-{
+-    const auto tid = GetCurrentThreadId();
+-    _mm_lfence();
+-
+-    if (m_tid == tid)
+-    {
+-        InterlockedIncrement(&m_counter);
+-    }
+-    else
+-    {
+-        if (InterlockedCompareExchange(&m_counter, 1, 0))
+-        {
+-            while (true)
+-            {
+-                _mm_pause();
+-                if (!InterlockedCompareExchange(&m_counter, 1, 0))
+-                {
+-                    break;
+-                }
+-                std::this_thread::yield();
+-            }
+-
+-            _mm_lfence();
+-        }
+-
+-        m_tid = tid;
+-        _mm_sfence();
+-    }
+-}
+-
+-void BSRecursiveLock::Unlock()
+-{
+-    _mm_lfence();
+-    if (m_tid == GetCurrentThreadId())
+-    {
+-        if (m_counter == 1)
+-        {
+-            m_tid = 0;
+-            _mm_mfence();
+-            InterlockedCompareExchange(&m_counter, 0, 1);
+-        }
+-        else
+-        {
+-            InterlockedDecrement(&m_counter);
+-        }
+-    }
+-}
+diff --git a/Code/client/Games/Primitives.h b/Code/client/Games/Primitives.h
+index 1ade00a7..87528ad6 100644
+--- a/Code/client/Games/Primitives.h
++++ b/Code/client/Games/Primitives.h
+@@ -287,28 +287,6 @@ static_assert(sizeof(NiPoint2) == 8);
+ static_assert(offsetof(NiPoint2, x) == 0);
+ static_assert(offsetof(NiPoint2, y) == 4);
+ 
+-struct BSRecursiveLock
+-{
+-    volatile DWORD m_tid;
+-    volatile LONG m_counter;
+-
+-    void Lock();
+-    void Unlock();
+-};
+-
+-template <class T> struct BSScopedLock
+-{
+-    BSScopedLock(T& aLock)
+-        : m_lock(aLock)
+-    {
+-        m_lock.Lock();
+-    }
+-    ~BSScopedLock() { m_lock.Unlock(); }
+-
+-private:
+-    T& m_lock;
+-};
+-
+ template <class T> struct GamePtr
+ {
+     GamePtr()
+@@ -406,9 +384,3 @@ template <class T, class THandle = BSUntypedPointerHandle<>> struct BSPointerHan
+ 
+     THandle handle{};
+ };
+-
+-struct BSReadWriteLock
+-{
+-    uint32_t uiWriterThread;
+-    volatile uint32_t uiLock;
+-};
+diff --git a/Code/client/Games/Skyrim/Actor.h b/Code/client/Games/Skyrim/Actor.h
+index 4c93c674..f82b4110 100644
+--- a/Code/client/Games/Skyrim/Actor.h
++++ b/Code/client/Games/Skyrim/Actor.h
+@@ -366,7 +366,7 @@ public:
+     uint8_t flag197;
+ 
+     uint8_t pad198[8];
+-    BSRecursiveLock actorLock;
++    BSSpinLock actorLock;
+     uint8_t padActorEnd[0x2B0 - 0x284];
+ 
+     // void Save_Reversed(uint32_t aChangeFlags, Buffer::Writer& aWriter);
+diff --git a/Code/client/Games/Skyrim/BSAnimationGraphManager.h b/Code/client/Games/Skyrim/BSAnimationGraphManager.h
+index 5c2c347b..b7ca32bf 100644
+--- a/Code/client/Games/Skyrim/BSAnimationGraphManager.h
++++ b/Code/client/Games/Skyrim/BSAnimationGraphManager.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <Games/Primitives.h>
++#include <BSCore/BSAtomic.h>
+ #include <BSCore/BSIntrusiveRefCounted.h>
+ 
+ #include <Havok/BShkbAnimationGraph.h>
+@@ -15,7 +16,7 @@ struct BSAnimationGraphManager : BSIntrusiveRefCounted
+     void* pad_ptrs[6];
+     BSTSmallArray<BShkbAnimationGraph> animationGraphs; // 40 - 20
+     void* pad_ptrs2[9];
+-    BSRecursiveLock lock;  // 98 - 4C
++    BSSpinLock lock;       // 98 - 4C
+     void* unkPtrAfterLock; // A0 - 58
+ 
+ #if TP_PLATFORM_32
+diff --git a/Code/client/Games/Skyrim/BSCore/BSAtomic.cpp b/Code/client/Games/Skyrim/BSCore/BSAtomic.cpp
+new file mode 100644
+index 00000000..ecd1e108
+--- /dev/null
++++ b/Code/client/Games/Skyrim/BSCore/BSAtomic.cpp
+@@ -0,0 +1,74 @@
++#include "BSAtomic.h"
++
++void BSSpinLock::Lock() noexcept
++{
++    const uint32_t cThreadId = GetCurrentThreadId();
++
++    _mm_lfence();
++    if (OwningThread == cThreadId)
++    {
++        InterlockedIncrement(&uiLockCount);
++    }
++    else
++    {
++        if (InterlockedCompareExchange(&uiLockCount, 1, 0))
++        {
++            uint32_t spinCount = 0;
++            while (InterlockedCompareExchange(&uiLockCount, 1, 0))
++                Sleep(++spinCount < kFastSpinThreshold ? 0 : 1);
++
++            _mm_lfence();
++        }
++
++        OwningThread = cThreadId;
++        _mm_sfence();
++    }
++}
++
++void BSSpinLock::Unlock() noexcept
++{
++    const uint32_t cThreadId = GetCurrentThreadId();
++
++    _mm_lfence();
++    if (OwningThread == cThreadId)
++    {
++        if (uiLockCount == 1)
++        {
++            OwningThread = 0;
++            _mm_mfence();
++            InterlockedCompareExchange(&uiLockCount, 0, 1);
++        }
++        else
++        {
++            InterlockedDecrement(&uiLockCount);
++        }
++    }
++}
++
++void BSReadWriteLock::LockForRead() noexcept
++{
++    TP_THIS_FUNCTION(TLockForRead, void, BSReadWriteLock);
++    POINTER_SKYRIMSE(TLockForRead, s_lockForRead, 68233);
++    TiltedPhoques::ThisCall(s_lockForRead, this);
++}
++
++void BSReadWriteLock::UnlockRead() noexcept
++{
++    TP_THIS_FUNCTION(TUnlockRead, void, BSReadWriteLock);
++    POINTER_SKYRIMSE(TUnlockRead, s_unlockRead, 68239);
++    TiltedPhoques::ThisCall(s_unlockRead, this);
++}
++
++void BSReadWriteLock::LockForWrite() noexcept
++{
++    TP_THIS_FUNCTION(TLockForWrite, void, BSReadWriteLock);
++    POINTER_SKYRIMSE(TLockForWrite, s_lockForWrite, 68234);
++    TiltedPhoques::ThisCall(s_lockForWrite, this);
++}
++
++void BSReadWriteLock::UnlockWrite() noexcept
++{
++    TP_THIS_FUNCTION(TUnlockWrite, void, BSReadWriteLock);
++    POINTER_SKYRIMSE(TUnlockWrite, s_unlockWrite, 68240);
++    TiltedPhoques::ThisCall(s_unlockWrite, this);
++}
+diff --git a/Code/client/Games/Skyrim/BSCore/BSAtomic.h b/Code/client/Games/Skyrim/BSCore/BSAtomic.h
+new file mode 100644
+index 00000000..eb1e9ec6
+--- /dev/null
++++ b/Code/client/Games/Skyrim/BSCore/BSAtomic.h
+@@ -0,0 +1,74 @@
++#pragma once
++
++// Ported from CommonLibSSE (RE/B/BSAtomic.h). Field and function names are the engine's own.
++
++struct BSCriticalSection
++{
++    CRITICAL_SECTION CriticalSection;
++};
++
++static_assert(sizeof(BSCriticalSection) == 0x28);
++
++// Recursive, exclusive lock. The engine inlines it, so this mirrors its code.
++struct BSSpinLock
++{
++    enum : uint32_t
++    {
++        kFastSpinThreshold = 10000,
++    };
++
++    void Lock() noexcept;
++    void Unlock() noexcept;
++
++    volatile uint32_t OwningThread{0};
++    volatile uint32_t uiLockCount{0};
++};
++
++static_assert(sizeof(BSSpinLock) == 0x8);
++
++// Many readers or one (recursive) writer. Always lock through the engine's functions; a different
++// algorithm on the same memory can break the lock for every thread (see ExtraDataList).
++struct BSReadWriteLock
++{
++    void LockForRead() noexcept;
++    void UnlockRead() noexcept;
++    void LockForWrite() noexcept;
++    void UnlockWrite() noexcept;
++
++    volatile uint32_t uiWriterThread{0};
++    volatile uint32_t uiLock{0};
++};
++
++static_assert(sizeof(BSReadWriteLock) == 0x8);
++
++struct BSSpinLockGuard
++{
++    [[nodiscard]] explicit BSSpinLockGuard(BSSpinLock& aLock) noexcept
++        : m_lock(aLock)
++    {
++        m_lock.Lock();
++    }
++    ~BSSpinLockGuard() noexcept { m_lock.Unlock(); }
++
++    BSSpinLockGuard(const BSSpinLockGuard&) = delete;
++    BSSpinLockGuard& operator=(const BSSpinLockGuard&) = delete;
++
++private:
++    BSSpinLock& m_lock;
++};
++
++struct BSWriteLockGuard
++{
++    [[nodiscard]] explicit BSWriteLockGuard(BSReadWriteLock& aLock) noexcept
++        : m_lock(aLock)
++    {
++        m_lock.LockForWrite();
++    }
++    ~BSWriteLockGuard() noexcept { m_lock.UnlockWrite(); }
++
++    BSWriteLockGuard(const BSWriteLockGuard&) = delete;
++    BSWriteLockGuard& operator=(const BSWriteLockGuard&) = delete;
++
++private:
++    BSReadWriteLock& m_lock;
++};
+diff --git a/Code/client/Games/Skyrim/BSSystem/BSThread.h b/Code/client/Games/Skyrim/BSSystem/BSThread.h
+index da73fa83..b6746301 100644
+--- a/Code/client/Games/Skyrim/BSSystem/BSThread.h
++++ b/Code/client/Games/Skyrim/BSSystem/BSThread.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <BSCore/BSAtomic.h>
++
+ struct BSThread
+ {
+ public:
+@@ -10,7 +12,7 @@ public:
+     virtual bool Release() = 0;
+ 
+     // private:
+-    CRITICAL_SECTION lock; // in reality a BSCriticalSection
++    BSCriticalSection lock;
+     void* m_ThreadHandle;
+     void* m_ParentHandle;
+     uint32_t m_ThreadID;
+diff --git a/Code/client/Games/Skyrim/Combat/CombatGroup.h b/Code/client/Games/Skyrim/Combat/CombatGroup.h
+index 7101e608..567240f3 100644
+--- a/Code/client/Games/Skyrim/Combat/CombatGroup.h
++++ b/Code/client/Games/Skyrim/Combat/CombatGroup.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <AI/AITimer.h>
++#include <BSCore/BSAtomic.h>
+ #include <Games/Misc/BGSWorldLocation.h>
+ 
+ struct CombatTarget
+diff --git a/Code/client/Games/Skyrim/ExtraData/ExtraDataList.cpp b/Code/client/Games/Skyrim/ExtraData/ExtraDataList.cpp
+index 1dbbd2db..6f183fa9 100644
+--- a/Code/client/Games/Skyrim/ExtraData/ExtraDataList.cpp
++++ b/Code/client/Games/Skyrim/ExtraData/ExtraDataList.cpp
+@@ -6,7 +6,8 @@ ExtraDataList* ExtraDataList::New() noexcept
+ {
+     ExtraDataList* pExtraDataList = Memory::Allocate<ExtraDataList>();
+     pExtraDataList->data = nullptr;
+-    pExtraDataList->lock.m_counter = pExtraDataList->lock.m_tid = 0;
++    pExtraDataList->lock.uiWriterThread = 0;
++    pExtraDataList->lock.uiLock = 0;
+     pExtraDataList->bitfield = Memory::Allocate<ExtraDataList::Bitfield>();
+     memset(pExtraDataList->bitfield, 0, 0x18);
+     return pExtraDataList;
+@@ -30,12 +31,12 @@ bool ExtraDataList::Contains(ExtraDataType aType) const
+ BSExtraData* ExtraDataList::GetByType(ExtraDataType aType) const
+ {
+     if (!ScopedExtraDataOverride::IsOverriden())
+-        lock.Lock();
++        lock.LockForRead();
+ 
+     if (!Contains(aType))
+     {
+         if (!ScopedExtraDataOverride::IsOverriden())
+-            lock.Unlock();
++            lock.UnlockRead();
+         return nullptr;
+     }
+ 
+@@ -46,7 +47,7 @@ BSExtraData* ExtraDataList::GetByType(ExtraDataType aType) const
+     }
+ 
+     if (!ScopedExtraDataOverride::IsOverriden())
+-        lock.Unlock();
++        lock.UnlockRead();
+ 
+     return pEntry;
+ }
+@@ -56,7 +57,7 @@ bool ExtraDataList::Add(ExtraDataType aType, BSExtraData* apNewData)
+     if (Contains(aType))
+         return false;
+ 
+-    BSScopedLock<BSRecursiveLock> _(lock);
++    BSWriteLockGuard _(lock);
+ 
+     BSExtraData* pNext = data;
+     data = apNewData;
+diff --git a/Code/client/Games/Skyrim/ExtraData/ExtraDataList.h b/Code/client/Games/Skyrim/ExtraData/ExtraDataList.h
+index 2150ad8e..5fb21356 100644
+--- a/Code/client/Games/Skyrim/ExtraData/ExtraDataList.h
++++ b/Code/client/Games/Skyrim/ExtraData/ExtraDataList.h
+@@ -2,6 +2,7 @@
+ 
+ #include "ExtraData.h"
+ 
++#include <BSCore/BSAtomic.h>
+ #include <ExtraData/ExtraSoul.h>
+ 
+ struct AlchemyItem;
+@@ -40,5 +41,5 @@ struct ExtraDataList
+     };
+ 
+     Bitfield* bitfield{};
+-    mutable BSRecursiveLock lock{};
++    mutable BSReadWriteLock lock{};
+ };
+diff --git a/Code/client/Games/Skyrim/Forms/TESObjectCELL.h b/Code/client/Games/Skyrim/Forms/TESObjectCELL.h
+index e5aa3e83..3effcd3f 100644
+--- a/Code/client/Games/Skyrim/Forms/TESObjectCELL.h
++++ b/Code/client/Games/Skyrim/Forms/TESObjectCELL.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <Forms/TESForm.h>
++#include <BSCore/BSAtomic.h>
+ 
+ struct TESObjectREFR;
+ struct TESWorldSpace;
+@@ -67,7 +68,7 @@ struct TESObjectCELL : TESForm
+     GameArray<void*> unkD8;
+     GameArray<void*> unkF0;
+     GameArray<void*> unk108;
+-    BSRecursiveLock lock;
++    BSSpinLock lock;
+     TESWorldSpace* worldspace;
+     LoadedCellData* loadedCellData;
+     void* pLightingTemplate;
+diff --git a/Code/client/Games/Skyrim/TESObjectREFR.cpp b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+index e5852696..1c9acd92 100644
+--- a/Code/client/Games/Skyrim/TESObjectREFR.cpp
++++ b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+@@ -198,7 +198,7 @@ void TESObjectREFR::SaveAnimationVariables(AnimationVariables& aVariables) const
+     if (spManager)
+     {
+         BSAnimationGraphManager* pManager = spManager.get();
+-        BSScopedLock<BSRecursiveLock> _{pManager->lock};
++        BSSpinLockGuard _{pManager->lock};
+ 
+         if (pManager->animationGraphIndex < pManager->animationGraphs.size)
+         {
+@@ -274,7 +274,7 @@ void TESObjectREFR::LoadAnimationVariables(const AnimationVariables& aVariables)
+     if (spManager)
+     {
+         BSAnimationGraphManager* pManager = spManager.get();
+-        BSScopedLock<BSRecursiveLock> _{pManager->lock};
++        BSSpinLockGuard _{pManager->lock};
+ 
+         if (pManager->animationGraphIndex < pManager->animationGraphs.size)
+         {
+diff --git a/Code/client/Games/Skyrim/TESObjectREFR.h b/Code/client/Games/Skyrim/TESObjectREFR.h
+index 207d5140..a16241aa 100644
+--- a/Code/client/Games/Skyrim/TESObjectREFR.h
++++ b/Code/client/Games/Skyrim/TESObjectREFR.h
+@@ -225,7 +225,7 @@ struct TESObjectREFR : TESForm
+     TESObjectCELL* parentCell;
+     void* loadedState;
+     ExtraDataList extraData;
+-    BSRecursiveLock refLock;
++    uint64_t unk90;
+     uint16_t scale;
+     uint16_t referenceFlags;
+ };
+diff --git a/Code/client/ModCompat/BehaviorVar.cpp b/Code/client/ModCompat/BehaviorVar.cpp
+index 8d1fd064..d9266b41 100644
+--- a/Code/client/ModCompat/BehaviorVar.cpp
++++ b/Code/client/ModCompat/BehaviorVar.cpp
+@@ -315,7 +315,7 @@ const AnimationGraphDescriptor* BehaviorVar::ConstructModdedDescriptor(
+ const AnimationGraphDescriptor* BehaviorVar::Patch(BSAnimationGraphManager* apManager, Actor* apActor)
+ {
+     // Serialize, Actors are multi-threaded. Might not be strictly necessary between being on
+-    // the main game loop and under a BSRecursiveLock, but if so it won't hurt anything.
++    // the main game loop and under a BSSpinLock, but if so it won't hurt anything.
+     std::lock_guard guard(mutex_lock);
+ 
+     // Check if the animation descriptor has already been built.

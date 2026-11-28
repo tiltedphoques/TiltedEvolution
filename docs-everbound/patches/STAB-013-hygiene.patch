@@ -1,0 +1,45 @@
+diff --git a/Code/client/Games/Skyrim/EquipManager.cpp b/Code/client/Games/Skyrim/EquipManager.cpp
+--- a/Code/client/Games/Skyrim/EquipManager.cpp
++++ b/Code/client/Games/Skyrim/EquipManager.cpp
+@@ -44,7 +44,7 @@
+     void* pUnk1;
+     bool bUnk2;
+ };
+-static_assert(sizeof(MagicEquipData) == 0x10);
++static_assert(sizeof(ShoutEquipData) == 0x10);
+ 
+ namespace
+ {
+diff --git a/Code/server/GameServer.cpp b/Code/server/GameServer.cpp
+--- a/Code/server/GameServer.cpp
++++ b/Code/server/GameServer.cpp
+@@ -631,8 +631,6 @@
+ 
+ void GameServer::Send(const ConnectionId_t aConnectionId, const ServerMessage& acServerMessage, const TiltedPhoques::EPacketFlags aPacketFlags) const
+ {
+-    static thread_local TiltedPhoques::ScratchAllocator s_allocator{1 << 18};
+-
+     Buffer buffer(1 << 20);
+     Buffer::Writer writer(&buffer);
+     writer.WriteBits(0, 8); // Skip the first byte as it is used by packet
+@@ -641,8 +639,6 @@
+ 
+     TiltedPhoques::PacketView packet(reinterpret_cast<char*>(buffer.GetWriteData()), static_cast<uint32_t>(writer.Size()));
+     Server::Send(aConnectionId, &packet, aPacketFlags);
+-
+-    s_allocator.Reset();
+ }
+ 
+ void GameServer::SendToLoaded(const ServerMessage& acServerMessage) const
+diff --git a/Code/server/World.cpp b/Code/server/World.cpp
+--- a/Code/server/World.cpp
++++ b/Code/server/World.cpp
+@@ -43,7 +43,7 @@
+     m_recordCollection = loader.BuildRecordCollection();
+     for (const auto& it : loader.GetLoadOrder())
+     {
+-        ctx().emplace<ModsComponent>().AddServerMod(it);
++        ctx().at<ModsComponent>().AddServerMod(it);
+     }
+ 
+     // late initialize the ScriptService to ensure all components are valid

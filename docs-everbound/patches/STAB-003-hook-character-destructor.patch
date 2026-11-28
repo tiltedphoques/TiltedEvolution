@@ -1,0 +1,20 @@
+diff --git a/Code/client/Games/Skyrim/Actor.cpp b/Code/client/Games/Skyrim/Actor.cpp
+index 9e1933e8..c1320970 100644
+--- a/Code/client/Games/Skyrim/Actor.cpp
++++ b/Code/client/Games/Skyrim/Actor.cpp
+@@ -1317,6 +1317,7 @@ static TiltedPhoques::Initializer s_actorHooks(
+         FUNC_GetActorLocation = s_GetActorLocation.Get();
+         RealCharacterConstructor = s_characterCtor.Get();
+         RealCharacterConstructor2 = s_characterCtor2.Get();
++        RealCharacterDestructor = s_characterDtor.Get();
+         RealForceState = s_ForceState.Get();
+         RealSpawnActorInWorld = s_SpawnActorInWorld.Get();
+         RealDamageActor = s_damageActor.Get();
+@@ -1338,6 +1339,7 @@ static TiltedPhoques::Initializer s_actorHooks(
+         TP_HOOK(&RealRemoveSpell, HookRemoveSpell);
+         TP_HOOK(&RealCharacterConstructor, HookCharacterConstructor);
+         TP_HOOK(&RealCharacterConstructor2, HookCharacterConstructor2);
++        TP_HOOK(&RealCharacterDestructor, HookCharacterDestructor);
+         TP_HOOK(&RealForceState, HookForceState);
+         TP_HOOK(&RealSpawnActorInWorld, HookSpawnActorInWorld);
+         TP_HOOK(&RealDamageActor, HookDamageActor);

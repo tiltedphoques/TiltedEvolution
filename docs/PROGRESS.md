@@ -88,3 +88,122 @@ Join, party (indireto), troca de celula e desconexao PASS; combate e inventario 
 1. **Correção de UI em resolução pequena: validada no jogo** (`popup.component.scss`, `overflow-y:auto`). Status: PASS por confirmação do dono.
 2. **Backlog 0.1 Estabilidade aprovado como lista priorizada** (STAB-001..023, ordem em `GATE-FOUNDATION-0.0.1-REVISAO.md` seção 5) e **Foundation 0.0.1 encerrada por decisão do dono**. Ressalva registrada: o critério "smoke de 2 clientes" NÃO foi totalmente verificado (movimento explícito, propagação da morte, entrega de item, drop com `bEnableItemDrops=true`, profiling em jogo e save idêntico seguem pendentes). Esses itens passam a ser as primeiras tarefas da 0.1 (STAB-024), sem declará-los como atendidos.
 3. **Commit local autorizado** na branch `everbound-dev` (sem push, sem tag, sem release). `CLAUDE.md`, `distrib-latest/`, `logs/` e dados pessoais ficam fora do commit.
+
+## STAB-002 / A-13 corrigido (2026-11-28, não commitado)
+- **Causa raiz (confirmada em código e em execução):** `GameServer::HandleAuthenticationRequest` chamava `PlayerManager::Create` e desreferenciava o resultado; `Create` devolve `nullptr` se a conexão já tem `Player`. Um 2º `AuthenticationRequest` na mesma conexão derrubava o servidor (`0xC0000005`, leitura em `0x78`). O 2º pedido também alterava estado antes (`m_adminSessions`, registro de mods).
+- **Teste que falha na baseline:** `testlab/tests/test_server_security.py::test_duplicate_authentication_request_does_not_crash_server` (cliente headless `testlab/headless`, loopback). Baseline: servidor morre com 3221225477. 
+- **Correção (`Code/server/GameServer.cpp`):** rejeita e kicka antes de tocar em qualquer estado se a conexão já tem `Player`; e checa o retorno de `Create` (kick + return).
+- **Após a correção:** servidor vivo, cliente duplicado recebe `kKicked`, um cliente normal é aceito depois. Suíte: 14 passed, 2 skipped. Build: xmake, toolset 14.44, `STServer.dll` reconstruída.
+- Pendente em STAB-002: A-14 (ReadVarInt), A-15, A-16, A-17, A-23.
+
+## STAB-002 progresso (2026-11-28, NÃO commitado)
+| Achado | Causa raiz (confirmada) | Correção | Teste (baseline → corrigido) |
+| --- | --- | --- | --- |
+| A-13 | `Create` devolve nullptr p/ conexão existente; desreferenciado | kick do 2º pedido antes de tocar estado + checagem de `Create` (`GameServer.cpp`) | servidor morre `0xC0000005` → vivo e aceita novo cliente |
+| A-16 | `OnSetTimeCommand` comparava o `PlayerId` do PACOTE (forjável) com ids de admins | autoriza a sessão do REMETENTE (`GetAdminSessions().count(connId)`) (`CommandService.cpp`) | não admin forjando id de admin recebe `kSuccess` → `kNoPermission`; admin legítimo segue `kSuccess` |
+| A-14 | varint de contagem de 64 bits sem limite guiando laços/resize | `Code/encoding/ReadCount.h`: `ReadBoundedCount` limita a contagem aos bits restantes do pacote; aplicado em 14 pontos | contador 2^40: servidor a 97,7% de CPU e sem aceitar clientes → responde normalmente |
+| A-15 | `*GetCharacter()` sem checar optional (chat antes do spawn) | retorna se não há personagem (`OverlayService.cpp`) | sem teste automatizado ainda; correção por leitura |
+| A-17 | `value_or(entity 0)`: entidade 0 é válida | `entt::null` (`GameServer.cpp`) | sem teste automatizado ainda; correção por leitura |
+Testes: `testlab/tests/test_server_security.py` (3 passed com servidor corrigido; A-13/A-14/A-16 falham na baseline). Cliente headless estendido (`testlab/headless`: modos `settime`, `bigcount`). Pendente: A-23; teste de A-15/A-17; build completo do cliente com `ReadCount.h`; revisão.
+Método: baseline = cópia do servidor v1.8.4 (`EVB_SERVER_BUILD_DIR`), sha256 da DLL `94fc282c...`.
+Delegado (Maestri, em paralelo, sem editar `Code/`): Carbon #2 STAB-003/004; Sol 6.2 #2 STAB-006; Sonnet #2 STAB-015/021; Neon 2 STAB-005/007/008/017.
+
+## STAB-015 e STAB-021 (2026-11-28, não commitado; patches do Sonnet #2, aplicados e verificados por mim)
+- **STAB-021 (UI no pacote):** causa = `after_install` de `Code/client/xmake.lua` só copiava DLLs/cursor e não `skyrim_ui/dist/UI`. Patch aplicado. **Verificado:** `xmake install -o D:\tmp\everbound-qa\inst-test` agora cria `bin\UI\index.html` e `assets`. O caminho "UI ausente" (aviso) não foi exercitado.
+- **STAB-015 (testes na CI):** patch aplicado em `.github/workflows/windows.yml` (YAML válido; toolset 14.44, passo `run-unit-tests.ps1`, upload de logs). **NÃO verificado:** execução real na CI do GitHub (não há runner aqui). Falta trigger para a branch `everbound-dev`.
+- **Testes unitários locais (`Tools/Scripts/run-unit-tests.ps1`, exit 0):** `TPTests` PASS (63 asserções/6 casos), `Console_Tests` PASS (6), `Resources_Tests` PASS (13). KNOWN-FAIL com causa: `ESLoader_Tests` (8 falhas; precisa de `Data\` do Skyrim + loadorder.txt) e `TiltedReverse_Tests` (carrega DLL.dll não construída e faz GetProcAddress sem null check; SIGSEGV `0xC0000005`). A segunda é defeito do próprio teste/biblioteca, não corrigido.
+- **Build completo (`xmake -y`)** com `ReadCount.h`: 0 erros; o cliente compila.
+- **A-15:** teste `test_chat_before_spawn_does_not_crash_server` PASSA no servidor corrigido E na baseline (comportamento indefinido sem falha observável). Serve de proteção, **não** prova "falha antes". A-17: sem teste.
+
+## Atualização 2 (2026-11-28) — rodada de workers 2 e comparação de servidor
+
+**Incidente de qualidade de patch (corrigido, sem perda):** `STAB-023-notify-actor-teleport-log.patch` e `STAB-009-run-spawn-updates-interiors.patch` (Neon 2) continham a remoção espúria de `Code/client/Services/Generic/ActorValueService.cpp` (diff gerado contra uma cópia incompleta). Ao aplicar o STAB-023 o link do cliente quebrou (`ActorValueService` não resolvido). Reverti o patch inteiro (`git apply -R`), restaurei o arquivo e reaproveitei só o hunk de `CharacterService.cpp` (`git apply --include`). Verificado: 0 arquivos removidos no diff e build OK. **Lição:** todo patch de worker é revisado e compilado antes de valer; `git apply --check` não detecta remoções indevidas.
+- STAB-023: **APLICADO (só log)**, **C**. STAB-019: patch **inválido** (caminho inexistente) — precisa ser regenerado. STAB-009: patch com a mesma remoção espúria e muda a lógica de spawn (**J**) — NÃO aplicado.
+- STAB-016/018/022: docs editados por Sonnet #2 (`DEVELOPMENT.md`, `TESTING.md`, `NETWORK.md`, `COMPATIBILITY.md`); os padrões documentados conferem com as declarações `Console::Setting` do código (só opções gerais — senha, nome, nível de log — ficaram fora). STAB-025: patch só para o submódulo `Libraries/TiltedUI`, NÃO aplicado (afeta o acesso CDP do TestLab; decisão de design pendente: env `TP_CEF_DEBUG_PORT`).
+
+**Comparação de servidor sob carga headless (`testlab/scripts/compare_server.py`, 4 clientes retidos 20 s, 3 repetições intercaladas, loopback):**
+| Build | Clientes aceitos (mediana) | CPU mediana (% de 1 núcleo) | RSS máx (MiB) | Privada máx (MiB) | Vivo |
+| --- | --- | --- | --- | --- | --- |
+| baseline v1.8.4 | 4 | 0,739 | 18,45 | 71,13 | 3/3 |
+| atual (patches) | 4 | 0,369 | 18,56 | 71,15 | 3/3 |
+Leitura honesta: CPU e memória são **equivalentes dentro do ruído** (valores de CPU entre 0,3% e 1,1% de um núcleo; a diferença das medianas não é evidência de melhora). Carga muito leve (4 clientes idle). Não é métrica de gameplay nem de rede.
+
+## Atualização 3 (2026-11-28): STAB-013/014/A-23 aplicados e pacotes A/B
+
+- **Aplicados (Sol 6.2 #2; revisados por mim: sem remoção de arquivos; build OK; unit e TestLab sem regressão):** `STAB-A23` (rejeita pacote cuja leitura do opcode falha; payload truncado continua sem propagação de erro), `STAB-013-hygiene`, `STAB-013-server-list-tls`, `STAB-014` (CrashHandler: grava o dump novo antes de apagar o anterior, `CREATE_NEW`, trata falhas e filtro nulo). Sol relata captura fatal controlada do servidor com CDB e PDBs pareados = PASS (não reexecutei). **NÃO exercitado:** crash do cliente em jogo, WER, Linux. A-34 parcial (summon adiado: mover para .cpp ativaria um hook hoje sem include).
+- **STAB-010 (Carbon #2):** patch recebido (`STAB-010-discovery-and-hook-thread-safety.patch`, 8 arquivos, hooks/threads do cliente): NÃO aplicado, aguarda revisão e **J**.
+- **Pacotes para A/B em jogo (mesma máquina):**
+  - baseline = `distrib-latest\bin` (`SkyrimTogether.exe` sha256 `989230be…`, `STServer.dll` `94fc282c…`)
+  - patched = `D:\tmp\everbound-qa\pkg-patched\bin` (`SkyrimTogether.exe` `85be2d03…`, `STServer.dll` `dabde622…`), com `UI\` instalada pelo `xmake install`
+  - `testlab/scripts/round.py` agora aceita `--server-build` e `--client-logs` para observar cada pacote.
+- Verificação da árvore atual: unit (3 PASS, 2 KNOWN-FAIL como antes) e TestLab 17 passed, 2 skipped.
+
+## Atualização 4 (2026-11-28): revisão independente, perfil isolado e rascunhos
+
+**Revisão independente (Carbon #2, `REVISAO-INDEPENDENTE-0.1.md`) e o que fiz:** B-01 (`#include <cmath>` em `ActorValueService.cpp`) corrigido com o patch dele. **B-02** (`enable_server_certificate_verification(true)` sem CA store, introduzido pelo patch do STAB-006): **revertido para `false`** com TODO, porque não dá para testar um anúncio real sem publicar num serviço externo; vira pendência de segurança. I-01 (null-check em `MagicTarget.cpp`) e I-03 (`int` vs `uint32_t` nos laços) corrigidos. **Adiados (backlog):** I-02 (checagem de range em `OnHealthChangeBroadcast`/`OnAddTargetRequest`: spoofing de dano entre células) e I-04 (destrutor do `ServerListService` pode bloquear até 30 s no shutdown). 4 NITs registrados no relatório. Build OK, unit e TestLab sem regressão (3 PASS + 2 KNOWN-FAIL; 17 passed, 2 skipped).
+
+**Perfil isolado (Neon 2, `PERFIL-ISOLADO-TESTLAB.md`, `testlab/profile/make_profile.ps1`) — testado por mim, resultado NEGATIVO:**
+- Experimento: backup novo dos saves (2029), perfil com `bUseMyGamesDirectory=0` e INI em 1280x720, `SkyrimTogether.exe --exePath <perfil>\game\SkyrimSE.exe`, janela fechada com `WM_CLOSE`.
+- Resultado: a janela abriu em 816x489 (não 1280x720) e o `SkyrimPrefs.ini` **real** teve o horário regravado, enquanto o do perfil ficou intacto. **Conclusão: o Skyrim SE 1.7.104 ignora `bUseMyGamesDirectory=0`; o isolamento por INI no perfil NÃO funciona.** A pasta `Data` por junction e o `bin` isolado funcionaram, mas INIs e `Saves` continuam sendo os reais.
+- Efeito colateral e verificação: conteúdo de `Skyrim.ini`, `SkyrimPrefs.ini`, `SkyrimCustom.ini` idêntico ao backup (hash) e 2029 saves intactos; só mudou o mtime do Prefs. O `--exePath` gravou `TitlePath/TitleExe` em `HKCU\...\TiltedEvolution\Skyrim Special Edition`; **restaurei para o caminho real do jogo** (não sei se a chave existia antes; o valor atual é o do jogo instalado).
+- **Caminho que sobra para saves descartáveis** (não testado): trocar a pasta `Documents\My Games\Skyrim Special Edition` por junction para uma cópia durante o teste (e restaurar), ou rodar sob outro usuário/`USERPROFILE` redirecionado. Ambos alteram o ambiente real do dono: exigem decisão dele.
+
+## Rodada 4 (2026-11-28 ~18:23, dono jogando; observação por logs) — ATENÇÃO: pacote desatualizado
+- `pkg-patched` foi instalado às 15:13 (`SkyrimTogether.exe` sha256 `85be2d03…`) e **não contém** os patches STAB-011/012/005b nem o STAB-019; o build atual é `2883ee2c…` (18:21). Por isso esta rodada **não valida o estado final** e as linhas `actor_lifecycle` não aparecem (0 em ambos os clientes). Lição: reinstalar o pacote (`xmake install -o`) depois de cada mudança de código antes de uma rodada A/B.
+- O que a rodada já mostra do cliente parcialmente patchado: dois clientes conectaram ao servidor patched (host 18:24:29, segundo 18:26:05), carregaram o save, `launchParty` no host, remoção e spawn de atores em B (24 eventos), **sem crash e sem erro no log além de `Failed to create Discord instance (4)`**. Servidor com `bEnableItemDrops=true`.
+- Pendente: reinstalar o pacote com o build atual e repetir.
+
+## Rodada 4 — resultado (2026-11-28 18:23–18:30, dono jogando; evidência: logs + `round.json` + `logscan.md` em `D:\tmp\everbound-qa\round4`)
+**Build testado: PARCIAL** (`pkg-patched` de 15:13, `SkyrimTogether.exe` `85be2d03…`; servidor atual). Não é o estado final.
+| Item | Resultado | Evidência |
+| --- | --- | --- |
+| Servidor sobe, 2 clientes entram | PASS | `New player` 18:24:29 e 18:26:05 |
+| Party | PASS (indireto) | `launchParty` no host 18:26:14; `Remote quest` chega aos dois |
+| Troca de célula / posse | PASS | `teleport_ok` x14 (host), `ownership_transfer` x20 (B), `kill_to_match` x3 (B) |
+| Item | PARCIAL | `item_request` 10 (host) e 15 (B); sem validação de contagem entre jogadores |
+| Morte | **FALHA PARCIAL** | host: `Sending death state true` do boss `9BCD6` às 18:27:14; **B não registra `Applying` nem `Dropped death state`** para ele: a morte do boss não chegou ao handler de B |
+| Desconexão limpa | PASS | `Connection ended` B 18:30:09 e host 18:30:13; sem `.dmp`; processos do jogo encerrados |
+| `/quit` do servidor | PASS | `Server shutdown requested` 18:30:31 (via arquivo STOP/helper) |
+| Integridade dos saves | **PASS** | `saves_guard verify`: backup=2029 live=2029 missing=0 size_changed=0 new=0 |
+| Crash | nenhum | sem dumps; log sem erro além de `Discord (4)`, `Actor to remove not found` x1 e `Failed to retrieve object to activate` x3 (mensagem existe na baseline, `ObjectService.cpp:320`: ativação de objeto não carregado; **não é regressão**) |
+
+**Perfil em jogo (psutil, 1 Hz; build parcial; SEM comparação com cliente baseline ainda):**
+| Processo | Janela | CPU (% de 1 núcleo) | RSS máx | Memória privada máx |
+| --- | --- | --- | --- | --- |
+| servidor | 442 s | 1,40 | 19,6 MiB | 72,5 MiB |
+| cliente A (host) | 394 s | 87,8 | 2,01 GiB | 4,23 GiB |
+| cliente B | 273 s | 101,8 | 2,12 GiB | 5,34 GiB |
+Leitura: o cliente é dominado pelo próprio Skyrim (um núcleo saturado, RSS ~2 GiB); o servidor é irrelevante em custo. Sem baseline de cliente, **nada disto prova melhora ou piora**; serve de referência para a rodada A/B.
+
+**Relatos do dono nesta rodada (novos):** STAB-026 (posição do cadáver diferente entre clientes) e STAB-027 (animação de morte do jogador B não aparece em A, fica girando parado), ambos por leitura de código; ver linhas no quadro. Observação cruzada: a morte do boss enviada pelo host não ter chegado a B é compatível com o relato de "boss só animando em um lado" (rodada 2); causa não confirmada (hipótese: B fora do alcance/célula do boss, ou mensagem descartada); a próxima rodada precisa registrar a célula de cada cliente no momento da morte.
+
+## Rodada 5 — pacote FINAL (2026-11-28 18:44–18:49, dono jogando, os dois clientes no MESMO personagem; `D:\tmp\everbound-qa\round5`)
+Build: `SkyrimTogether.exe` `55c22e88…`, `STServer.dll` `11a0344e…` (todos os patches até a instrumentação de morte; `TP_CLIENT_LOG_LEVEL=debug` nos dois clientes: 282 e 155 linhas debug logo no início, linhas `actor_lifecycle` presentes: `spawn_request` host/B). Servidor com `bEnableItemDrops=true`, quest e calendário ligados.
+| Item | Resultado | Evidência |
+| --- | --- | --- |
+| Save idêntico nos dois | **PASS** | os dois conectaram como o mesmo personagem (18:44:29 e 18:44:47) |
+| Servidor, join, desconexão, `/quit` | PASS | `Connection ended` x2 18:49:18; `Server shutdown requested` 18:50:04; processos encerrados |
+| Integridade dos saves | **PASS** | `saves_guard`: backup=2029 live=2029 missing=0 size_changed=0 new=0 |
+| Crash | nenhum registro | sem `.dmp`, sem evento de falha de aplicativo nem WER; MAS os logs dos dois clientes terminam abruptamente (host 18:48:58, B 18:49:04) ~14–20 s antes do servidor ver a desconexão: provável fechamento forçado dos jogos; **perguntar ao dono** |
+| Morte do boss | PASS no host | `Sending death state true` 9BCD6 18:46:12.309, posição (-7160, -257, 588); no B não aparece `Applying`/`Dropped` nesta rodada também: **a morte do boss não chegou ao handler do B de novo** (2ª rodada seguida) |
+| Drop de item (relato do dono) | **PARCIAL / FALHA REPRODUZIDA** | 1º drop (B→A): visível nos dois; host: `Dropping object 1CB64 ... actor FF000D65` 18:46:58.915. 2º e 3º drops do mesmo item (A→B, 18:47:12.905 e 18:47:22.575): o B **executou** `Dropping object 1CB64 ... actor FF000D4B` (18:47:12.913 e 18:47:22.579) e `Removing inventory item`, mas **o item não apareceu** para o B |
+| Morte do jogador B (relato do dono) | **SEM DADOS** | animação normal de morte, depois "afundou" no chão; os logs não têm NENHUM registro (sem health 0, sem estado de morte, sem flags): morte de jogador não gera evento de rede |
+
+**Causa provável do drop (código, `Actor.cpp::DropOrPickUpObject`/`DropObject`):** o código só trata `Count < 0` e tem `// TODO: pick up` — **pegar item do chão não é sincronizado**; ao largar o mesmo item de novo, o fantoche do remoto pode não ter o item no inventário, e `DropObject` do motor falha em silêncio (o resultado nunca era checado). Hipótese, não confirmada.
+**Instrumentação adicionada (aplicada, compila, ainda não vista em jogo):** `Actor::DropObject` agora avisa (`warn`) quando o drop não cria referência; `AnimationSystem::Update` loga em debug `actor_lifecycle event=state_flags` (flags antes/depois, ação e posição) quando uma ação replicada muda os flags de estado do ator remoto. Pacote: `D:\tmp\everbound-qa\pkg-final2\bin`.
+
+**Perfil em jogo (psutil, 1 Hz):** servidor 1,07% de 1 núcleo, RSS 19,4 MiB, privada 72,5 MiB; cliente 1: 78,4% CPU, RSS 1,92 GiB, privada 4,22 GiB; cliente 2: 81,5%, RSS 1,93 GiB, privada 4,24 GiB. Ainda sem cliente baseline para comparar.
+
+## STAB-019b — `sLogLevel` do servidor nunca era aplicado (2026-11-28, achado por causa de uma investigação do boss)
+- **Sintoma:** o servidor das rodadas 2–5 tinha `sLogLevel=debug` no INI e o log não tinha NENHUMA linha de debug; por isso não dava para ver se o servidor encaminhou a morte do boss (`ActorValueService.cpp:104-125`, `SendToPlayersInRange`, descarte silencioso se o remetente não é o dono da época) ao cliente B.
+- **Causa raiz (código):** `Code/server_runner/main.cpp`: `LogInstance logger;` (linha ~215) é criado ANTES de o `DediRunner` carregar o INI e a linha de comando (linha ~222); o ctor do `LogInstance` lê `sLogLevel` ainda com o padrão `info`.
+- **Correção (1 linha):** depois do `DediRunner` válido, `spdlog::default_logger()->set_level(spdlog::level::from_str(sLogLevel.value()))`.
+- **Teste:** `testlab/tests/test_server_security.py::test_server_honors_sloglevel_from_ini`: **baseline falha** (0 linhas debug) e **corrigido passa**. Suíte: 18 passed, 2 skipped; unit sem regressão.
+- **Limite:** `/set sLogLevel ...` em tempo de execução continua sem reaplicar o nível (não alterado).
+- **Efeito sobre a investigação do boss:** na próxima rodada o servidor registrará `Updating death state` e erros de relay, o que permite dizer se a morte chegou a ser enviada ao B. Isto fecha o buraco de diagnóstico, **não** corrige a falha do boss.
+
+## Análise do relay de morte no servidor (2026-11-28, por leitura de `GameServer.cpp:663` e `ActorValueService.cpp:104`)
+- `OnDeathStateChange` só encaminha a morte (a) se a entidade existe e o remetente é o **dono atual na época informada** (`IsCurrentOwner`) e (b) apenas a jogadores **no alcance de célula** do ator (`SendToPlayersInRange`, `CellIdComponent::IsInRange`). Um cliente fora da célula do boss nunca recebe a morte; ele só aprende o estado ao spawnar o ator (`CharacterSpawnRequest.IsDead` → `Kill()`).
+- Os dois descartes de (a) eram **silenciosos**; agora logam em debug (`Ignored death state ...: sender is not the current owner for this epoch | unknown character entity`). Aplicado e compilado (build OK); sem teste automatizado (precisa de personagem spawnado).
+- Hipóteses para a morte do boss que não chegou ao B (2 rodadas): (1) B fora da célula do boss no momento; (2) dono/época diferente; (3) mensagem descartada. A próxima rodada decide: o servidor agora loga o relay em debug e os clientes logam posição e células.
+- Pacote com tudo (cliente `d9374c62…`, servidor/DLL do build atual): `D:\tmp\everbound-qa\pkg-final4\bin`.

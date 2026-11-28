@@ -27,23 +27,19 @@ void CommandService::OnSetTimeCommand(const PacketEvent<SetTimeCommandRequest>& 
 {
     NotifySetTimeResult response{};
 
-    const auto cPlayerId = static_cast<uint32_t>(acMessage.Packet.PlayerId);
-
-    // Admin override: always allowed
-    for (const auto session : GameServer::Get()->GetAdminSessions())
+    // Admin override: always allowed. Authorize the SENDER's session. The PlayerId inside the packet is
+    // client-controlled and was previously compared against admins' ids, so any client could claim an admin id.
+    if (GameServer::Get()->GetAdminSessions().count(acMessage.pPlayer->GetConnectionId()) != 0)
     {
-        if (PlayerManager::Get()->GetByConnectionId(session)->GetId() == cPlayerId)
-        {
-            const auto cHours = static_cast<int>(acMessage.Packet.Hours);
-            const auto cMinutes = static_cast<int>(acMessage.Packet.Minutes);
+        const auto cHours = static_cast<int>(acMessage.Packet.Hours);
+        const auto cMinutes = static_cast<int>(acMessage.Packet.Minutes);
 
-            m_world.GetCalendarService().SetTime(cHours, cMinutes, m_world.GetCalendarService().GetTimeScale());
+        m_world.GetCalendarService().SetTime(cHours, cMinutes, m_world.GetCalendarService().GetTimeScale());
 
-            response.Result = NotifySetTimeResult::SetTimeResult::kSuccess;
-            acMessage.pPlayer->Send(response);
+        response.Result = NotifySetTimeResult::SetTimeResult::kSuccess;
+        acMessage.pPlayer->Send(response);
 
-            return;
-        }
+        return;
     }
 
     // Party leader allowed on private servers only

@@ -1,0 +1,78 @@
+﻿commit cc4a108ad41828663df0d8a382ad38f03a17efa1
+Author: openclaws <41108781+absol89@users.noreply.github.com>
+Date:   Sat Oct 24 16:57:19 2026 +0200
+
+    Fix a crash when a party member's waypoint has no worldspace (#934)
+    
+    PlayerCharacter::SetWaypoint takes the map's worldspace, or its cell on an
+    interior map, and reads its form type without a null check. Received waypoints
+    were cast to TESWorldSpace only, so one placed on an interior map, or one whose
+    worldspace this client lacks, was passed as null and crashed every party
+    member at SkyrimSE.exe+73A147 (ID 40535).
+    
+    Receivers now accept a worldspace or a cell and skip anything else, and senders
+    no longer send waypoints without a location or one they can't map to a server
+    mod id.
+    
+    Co-authored-by: absol89 <absol89@users.noreply.github.com>
+    Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/Code/client/Games/Skyrim/PlayerCharacter.cpp b/Code/client/Games/Skyrim/PlayerCharacter.cpp
+index efe4f697..12b1a3bc 100644
+--- a/Code/client/Games/Skyrim/PlayerCharacter.cpp
++++ b/Code/client/Games/Skyrim/PlayerCharacter.cpp
+@@ -249,7 +249,10 @@ void TP_MAKE_THISCALL(HookSetWaypoint, PlayerCharacter, NiPoint3* apPosition, TE
+     position.y = apPosition->y;
+     position.z = apPosition->z;
+ 
+-    World::Get().GetRunner().Trigger(SetWaypointEvent(position, apWorldSpace ? apWorldSpace->formID : 0));
++    // apWorldSpace is the map's worldspace, or its cell on an interior map. A waypoint without one can't be placed
++    // by the other players.
++    if (apWorldSpace)
++        World::Get().GetRunner().Trigger(SetWaypointEvent(position, apWorldSpace->formID));
+ 
+     return TiltedPhoques::ThisCall(RealSetWaypoint, apThis, apPosition, apWorldSpace);
+ }
+diff --git a/Code/client/Services/Generic/MapService.cpp b/Code/client/Services/Generic/MapService.cpp
+index 7d57dbf0..7214dff5 100644
+--- a/Code/client/Services/Generic/MapService.cpp
++++ b/Code/client/Services/Generic/MapService.cpp
+@@ -10,6 +10,8 @@
+ #include <Messages/RequestRemoveWaypoint.h>
+ 
+ #include <PlayerCharacter.h>
++#include <Forms/TESObjectCELL.h>
++#include <Forms/TESWorldSpace.h>
+ 
+ MapService::MapService(World& aWorld, entt::dispatcher& aDispatcher, TransportService& aTransport) noexcept
+     : m_world(aWorld), m_dispatcher(aDispatcher), m_transport(aTransport)
+@@ -33,7 +35,8 @@ void MapService::OnSetWaypoint(const SetWaypointEvent& acMessage) noexcept
+     request.Position = acMessage.Position;
+ 
+     ModSystem& modSystem = m_world.Get().GetModSystem();
+-    modSystem.GetServerModId(acMessage.WorldSpaceFormID, request.WorldSpaceFormID);
++    if (!modSystem.GetServerModId(acMessage.WorldSpaceFormID, request.WorldSpaceFormID))
++        return;
+ 
+     m_transport.Send(request);
+ }
+@@ -56,9 +59,17 @@ void MapService::OnNotifySetWaypoint(const NotifySetWaypoint& acMessage) noexcep
+ 
+     ModSystem& modSystem = m_world.Get().GetModSystem();
+     const uint32_t cWorldSpaceID = modSystem.GetGameId(acMessage.WorldSpaceFormID);
+-    TESWorldSpace* pWorldSpace = Cast<TESWorldSpace>(TESForm::GetById(cWorldSpaceID));
+ 
+-    PlayerCharacter::Get()->SetWaypoint(&pos, pWorldSpace);
++    // The game takes the map's worldspace, or its cell on an interior map, and reads its form type without a null
++    // check, so a waypoint whose location this client doesn't have must be skipped.
++    TESForm* pLocation = TESForm::GetById(cWorldSpaceID);
++    if (!Cast<TESWorldSpace>(pLocation) && !Cast<TESObjectCELL>(pLocation))
++    {
++        spdlog::warn("{}: no worldspace or cell {:X} for the waypoint, skipping it", __FUNCTION__, cWorldSpaceID);
++        return;
++    }
++
++    PlayerCharacter::Get()->SetWaypoint(&pos, reinterpret_cast<TESWorldSpace*>(pLocation));
+ }
+ 
+ void MapService::OnNotifyRemoveWaypoint(const NotifyRemoveWaypoint& acMessage) noexcept

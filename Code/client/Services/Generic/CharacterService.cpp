@@ -127,6 +127,19 @@ void CharacterService::DeclineOwnership(const uint32_t aServerId, const uint32_t
     m_transport.Send(request);
 }
 
+namespace
+{
+constexpr uint32_t kLifecycleUnknown = 0xFFFFFFFFu;
+
+// STAB-019: one parseable line per actor lifecycle transition ("actor_lifecycle event=... form=... server=...
+// epoch=... owner=..."), debug level only. spdlog checks the level before formatting, so this costs a single
+// comparison at the default info level. Use TP_CLIENT_LOG_LEVEL=debug to enable. 0xFFFFFFFF = not known here.
+void LogActorLifecycle(const char* apEvent, const uint32_t aFormId, const uint32_t aServerId, const uint32_t aEpoch, const uint32_t aOwnerId) noexcept
+{
+    spdlog::debug("actor_lifecycle event={} form={:X} server={:X} epoch={} owner={:X}", apEvent, aFormId, aServerId, aEpoch, aOwnerId);
+}
+} // namespace
+
 void CharacterService::ReconcileActorData(
     const entt::entity aEntity, Actor* apActor, const uint32_t aOwnershipEpoch, const ActorData& acActorData, const bool aApplyInventory, const bool aIsLocalOwner) noexcept
 {
@@ -155,6 +168,7 @@ void CharacterService::ReconcileActorData(
     {
         if (acActorData.IsDead)
         {
+            LogActorLifecycle("kill_to_match", apActor->formID, kLifecycleUnknown, aOwnershipEpoch, aIsLocalOwner ? 1u : 0u);
             spdlog::info("Killing actor {:X} to match server state, local owner: {}", apActor->formID, aIsLocalOwner);
             apActor->Kill();
         }
@@ -164,6 +178,7 @@ void CharacterService::ReconcileActorData(
             spdlog::warn("Keeping actor {:X} dead although the server has it alive", apActor->formID);
         else
         {
+            LogActorLifecycle("respawn_to_match", apActor->formID, kLifecycleUnknown, aOwnershipEpoch, 0u);
             spdlog::info("Respawning actor {:X} to match server state", apActor->formID);
             apActor->Respawn();
         }
@@ -230,10 +245,16 @@ void CharacterService::DeleteTempActor(const uint32_t aFormId) noexcept
 void CharacterService::OnActorAdded(const ActorAddedEvent& acEvent) noexcept
 {
     Actor* pActor = Cast<Actor>(TESForm::GetById(acEvent.FormId));
+    if (!pActor)
+    {
+        spdlog::warn("{}: actor form {:X} not found.", __FUNCTION__, acEvent.FormId);
+        return;
+    }
 
     if (acEvent.FormId == 0x14)
     {
-        pActor->GetExtension()->SetPlayer(true);
+        if (auto* pExtension = pActor->GetExtension())
+            pExtension->SetPlayer(true);
     }
 
     entt::entity entity;
@@ -249,8 +270,8 @@ void CharacterService::OnActorAdded(const ActorAddedEvent& acEvent) noexcept
 
     if (it != std::end(view))
     {
-        Actor* pActor = Cast<Actor>(TESForm::GetById(acEvent.FormId));
-        pActor->GetExtension()->SetRemote(true);
+        if (auto* pExtension = pActor->GetExtension())
+            pExtension->SetRemote(true);
 
         entity = *it;
     }
@@ -292,6 +313,7 @@ void CharacterService::OnActorRemoved(const ActorRemovedEvent& acEvent) noexcept
     if (m_world.orphan(cId))
         m_world.destroy(cId);
 
+    LogActorLifecycle("removed", acEvent.FormId, kLifecycleUnknown, kLifecycleUnknown, kLifecycleUnknown);
     spdlog::info("Actor removed, form id: {:X}", acEvent.FormId);
 }
 
@@ -329,7 +351,7 @@ void CharacterService::OnConnected(const ConnectedEvent& acConnectedEvent) const
     }
 }
 
-void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEvent) const noexcept
+void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEvent) noexcept
 {
     auto remoteView = m_world.view<FormIdComponent, RemoteComponent>();
     for (auto entity : remoteView)
@@ -362,6 +384,7 @@ void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEve
     }
 
     m_pendingLeveledConforms.clear();
+    m_weaponDrawUpdates.clear();
 }
 
 void CharacterService::OnAssignCharacter(const AssignCharacterResponse& acMessage) noexcept
@@ -591,6 +614,7 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage) 
         return;
     }
 
+    LogActorLifecycle("spawn_request", pActor->formID, acMessage.ServerId, acMessage.OwnershipEpoch, acMessage.PlayerId);
     spdlog::info("CharacterSpawnRequest, server id: {:X}, form id: {:X}, dead: {}", acMessage.ServerId, pActor->formID, acMessage.IsDead);
 
     // Pending reconciliation re-enables the actor after applying the owner's pick.
@@ -831,6 +855,7 @@ void CharacterService::OnOwnershipTransfer(const NotifyOwnershipTransfer& acMess
 
         // LocalComponent is installed only after canonical reconciliation is complete.
         pActor->GetExtension()->SetRemote(false);
+        LogActorLifecycle("ownership_gained", pActor->formID, acMessage.ServerId, acMessage.OwnershipEpoch, kLifecycleUnknown);
         spdlog::info("Gained ownership of actor {:X} at epoch {}", acMessage.ServerId, acMessage.OwnershipEpoch);
         return;
     }
@@ -862,6 +887,7 @@ void CharacterService::OnOwnershipTransfer(const NotifyOwnershipTransfer& acMess
     if (pActor)
         ApplyLeveledNpcPick(pActor, acMessage.LeveledNpcPickId);
 
+    LogActorLifecycle("owner_changed", pActor ? pActor->formID : kLifecycleUnknown, acMessage.ServerId, acMessage.OwnershipEpoch, acMessage.OwnerPlayerId);
     spdlog::info("Actor {:X} is now owned by player {:X} at epoch {}", acMessage.ServerId, acMessage.OwnerPlayerId, acMessage.OwnershipEpoch);
 }
 
@@ -921,6 +947,11 @@ void CharacterService::OnBeastFormChange(const BeastFormChangeEvent& acEvent) co
     auto view = m_world.view<FormIdComponent>();
 
     const auto it = std::find_if(view.begin(), view.end(), [view](auto entity) { return view.get<FormIdComponent>(entity).Id == 0x14; });
+    if (it == view.end())
+    {
+        spdlog::warn("{}: player entity not found.", __FUNCTION__);
+        return;
+    }
 
     std::optional<uint32_t> serverIdRes = Utils::GetServerId(*it);
     if (!serverIdRes.has_value())
@@ -1251,7 +1282,16 @@ void CharacterService::OnNotifyActorTeleport(const NotifyActorTeleport& acMessag
     Actor* pActor = Cast<Actor>(TESForm::GetById(cActorId));
     if (!pActor)
     {
-        spdlog::error(__FUNCTION__ ": failed to retrieve actor to teleport.");
+        if (cActorId == 0)
+            spdlog::debug(
+                __FUNCTION__ ": actor form {:X}:{:X} not resolved on this client (missing mod or unmapped), skipping teleport",
+                acMessage.FormId.ModId, acMessage.FormId.BaseId);
+        else
+            spdlog::debug(
+                __FUNCTION__ ": actor {:X} (form {:X}:{:X}) not loaded locally for teleport to worldspace {:X}:{:X}, cell {:X}:{:X}",
+                cActorId, acMessage.FormId.ModId, acMessage.FormId.BaseId,
+                acMessage.WorldSpaceId.ModId, acMessage.WorldSpaceId.BaseId,
+                acMessage.CellId.ModId, acMessage.CellId.BaseId);
         return;
     }
 

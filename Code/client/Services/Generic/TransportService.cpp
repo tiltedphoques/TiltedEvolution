@@ -148,20 +148,31 @@ void TransportService::OnConnected()
         entry.Filename = pMod->filename;
     }
 
+    if (!pPlayer)
+        return;
+
     auto& modSystem = m_world.GetModSystem();
     if (pPlayer->GetWorldSpace())
         modSystem.GetServerModId(pPlayer->GetWorldSpace()->formID, request.WorldSpaceId);
 
-    modSystem.GetServerModId(pPlayer->parentCell->formID, request.CellId);
+    if (pPlayer->parentCell)
+        modSystem.GetServerModId(pPlayer->parentCell->formID, request.CellId);
 
     request.Level = pPlayer->GetLevel();
 
-    auto* pGameTime = TimeData::Get();
-    request.PlayerTime.TimeScale = pGameTime->TimeScale->f;
-    request.PlayerTime.Time = pGameTime->GameHour->f;
-    request.PlayerTime.Year = pGameTime->GameYear->f;
-    request.PlayerTime.Month = pGameTime->GameMonth->f;
-    request.PlayerTime.Day = pGameTime->GameDay->f;
+    if (auto* pGameTime = TimeData::Get())
+    {
+        if (pGameTime->TimeScale)
+            request.PlayerTime.TimeScale = pGameTime->TimeScale->f;
+        if (pGameTime->GameHour)
+            request.PlayerTime.Time = pGameTime->GameHour->f;
+        if (pGameTime->GameYear)
+            request.PlayerTime.Year = pGameTime->GameYear->f;
+        if (pGameTime->GameMonth)
+            request.PlayerTime.Month = pGameTime->GameMonth->f;
+        if (pGameTime->GameDay)
+            request.PlayerTime.Day = pGameTime->GameDay->f;
+    }
 
     Send(request);
 }
@@ -250,9 +261,11 @@ void TransportService::HandleAuthenticationResponse(const AuthenticationResponse
         if (acMessage.SKSEActive)
             ErrorInfo += "\"SKSE\"";
         if (acMessage.MO2Active)
+        {
             if (acMessage.SKSEActive)
                 ErrorInfo += ",";
-        ErrorInfo += "\"MO2\"";
+            ErrorInfo += "\"MO2\"";
+        }
         ErrorInfo += "]}";
         break;
     }

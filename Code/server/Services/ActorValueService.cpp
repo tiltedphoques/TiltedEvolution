@@ -11,6 +11,8 @@
 #include <Messages/NotifyHealthChangeBroadcast.h>
 #include <Messages/NotifyDeathStateChange.h>
 
+#include <cmath>
+
 ActorValueService::ActorValueService(World& aWorld, entt::dispatcher& aDispatcher) noexcept
     : m_world(aWorld)
 {
@@ -78,23 +80,23 @@ void ActorValueService::OnHealthChangeBroadcast(const PacketEvent<RequestHealthC
 {
     auto& message = acMessage.Packet;
 
+    if (!std::isfinite(message.DeltaHealth))
+        return;
+
     // TODO(cosideci): should server side health not be updated?
     auto actorValuesView = m_world.view<ActorValuesComponent, OwnerComponent>();
+    const entt::entity cEntity = static_cast<entt::entity>(message.Id);
+    auto it = actorValuesView.find(cEntity);
+    if (it == actorValuesView.end())
+        return;
 
-    auto it = actorValuesView.find(static_cast<entt::entity>(message.Id));
-
-    if (it != actorValuesView.end())
-    {
-        auto& actorValuesComponent = actorValuesView.get<ActorValuesComponent>(*it);
-        auto currentHealth = actorValuesComponent.CurrentActorValues.ActorValuesList[24];
-        actorValuesComponent.CurrentActorValues.ActorValuesList[24] = currentHealth - message.DeltaHealth;
-    }
+    auto& actorValuesComponent = actorValuesView.get<ActorValuesComponent>(*it);
+    auto currentHealth = actorValuesComponent.CurrentActorValues.ActorValuesList[24];
+    actorValuesComponent.CurrentActorValues.ActorValuesList[24] = currentHealth - message.DeltaHealth;
 
     NotifyHealthChangeBroadcast notify;
     notify.Id = message.Id;
     notify.DeltaHealth = message.DeltaHealth;
-
-    const entt::entity cEntity = static_cast<entt::entity>(message.Id);
     if (!GameServer::Get()->SendToPlayersInRange(notify, cEntity, acMessage.pPlayer))
         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
 }
@@ -107,8 +109,15 @@ void ActorValueService::OnDeathStateChange(const PacketEvent<RequestDeathStateCh
 
     const auto it = characterView.find(static_cast<entt::entity>(message.Id));
 
-    if (it == characterView.end() || !characterView.get<OwnerComponent>(*it).IsCurrentOwner(acMessage.pPlayer, message.OwnershipEpoch))
+    const bool cFound = it != characterView.end();
+    if (!cFound || !characterView.get<OwnerComponent>(*it).IsCurrentOwner(acMessage.pPlayer, message.OwnershipEpoch))
+    {
+        // Previously dropped without a trace, which made a death that never reached the other clients impossible to
+        // explain from the server log (found while investigating a boss death that did not arrive).
+        spdlog::debug("Ignored death state {} for server id {:x} at epoch {}: {}", message.IsDead, message.Id, message.OwnershipEpoch,
+                      cFound ? "sender is not the current owner for this epoch" : "unknown character entity");
         return;
+    }
 
     auto& characterComponent = characterView.get<CharacterComponent>(*it);
     characterComponent.SetDead(message.IsDead);

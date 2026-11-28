@@ -28,7 +28,11 @@ def free_udp_port() -> int:
 
 
 class DedicatedServer:
-    def __init__(self, run_dir: Path, startup_timeout: float = 150.0, extra: dict | None = None):
+    def __init__(self, run_dir: Path, startup_timeout: float = 150.0, extra: dict | None = None,
+                 build_dir: Path | None = None):
+        # build_dir: where SkyrimTogetherServer.exe + STServer.dll are copied from (default: current build).
+        # Point it at a saved v1.8.4 baseline copy to prove a regression test fails before its fix.
+        self.build_dir = build_dir or BUILD
         # extra: {"Section": {"key": value}} appended to STServer.ini (e.g. Gameplay settings)
         self.extra = extra or {}
         self.quit_attempted = False
@@ -43,7 +47,7 @@ class DedicatedServer:
     def _prepare(self):
         self.run_dir.mkdir(parents=True, exist_ok=True)
         for name in ("SkyrimTogetherServer.exe", "STServer.dll"):
-            shutil.copy2(BUILD / name, self.run_dir / name)
+            shutil.copy2(self.build_dir / name, self.run_dir / name)
         (self.run_dir / "config").mkdir(exist_ok=True)
         extra = "".join(f"[{sec}]\n" + "".join(f"{k}={v}\n" for k, v in kv.items()) for sec, kv in self.extra.items())
         (self.run_dir / "config" / "STServer.ini").write_text(

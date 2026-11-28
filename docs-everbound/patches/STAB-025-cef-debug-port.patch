@@ -1,0 +1,33 @@
+diff --git a/Code/ui/src/OverlayApp.cpp b/Code/ui/src/OverlayApp.cpp
+--- a/Code/ui/src/OverlayApp.cpp
++++ b/Code/ui/src/OverlayApp.cpp
+@@ -25,13 +25,24 @@
+         settings.multi_threaded_message_loop = true;
+         settings.windowless_rendering_enabled = true;
+ 
+-        // TODO(cosideci): properly check debug mode for releasedbg
+-//#ifdef DEBUG
+         settings.log_severity = LOGSEVERITY_VERBOSE;
++
++        // The DevTools port is a local listening socket, so it is off by default in every build that
++        // does not define DEBUG (releasedbg and release do not). To opt in, set TP_CEF_DEBUG_PORT=<1024-65535>
++        // in the environment of the game process (the TestLab does this). Only the first instance gets the port.
++#ifdef DEBUG
+         settings.remote_debugging_port = 8384;
+-//#else
+-        //settings.log_severity = LOGSEVERITY_VERBOSE;
+-//#endif
++#endif
++        {
++            wchar_t portText[8]{};
++            const DWORD portLen = GetEnvironmentVariableW(L"TP_CEF_DEBUG_PORT", portText, 8);
++            if (portLen > 0 && portLen < 8)
++            {
++                const long port = wcstol(portText, nullptr, 10);
++                if (port >= 1024 && port <= 65535)
++                    settings.remote_debugging_port = static_cast<int>(port);
++            }
++        }
+ 
+         // Only the first instance will use real CEF cache, extra instances' caches go in
+         // %TEMP% (see `root_cache_path` docs)

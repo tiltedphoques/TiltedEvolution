@@ -1,0 +1,48 @@
+diff --git a/Code/client/Games/Skyrim/Actor.cpp b/Code/client/Games/Skyrim/Actor.cpp
+index 9e1933e86..000000000 100644
+--- a/Code/client/Games/Skyrim/Actor.cpp
++++ b/Code/client/Games/Skyrim/Actor.cpp
+@@ -1109,15 +1109,18 @@ void Actor::PickUpObject(TESObjectREFR* apObject, int32_t aCount, bool aUnk1, fl
+ 
+ void* TP_MAKE_THISCALL(HookDropObject, Actor, void* apResult, TESBoundObject* apObject, ExtraDataList* apExtraData, int32_t aCount, NiPoint3* apLocation, NiPoint3* apRotation)
+ {
+-    auto& modSystem = World::Get().GetModSystem();
++    if (!ScopedInventoryOverride::IsOverriden())
++    {
++        auto& modSystem = World::Get().GetModSystem();
+ 
+-    Inventory::Entry item{};
+-    modSystem.GetServerModId(apObject->formID, item.BaseId);
+-    item.Count = -aCount;
++        Inventory::Entry item{};
++        modSystem.GetServerModId(apObject->formID, item.BaseId);
++        item.Count = -aCount;
+ 
+-    if (apExtraData)
+-        apThis->GetItemFromExtraData(item, apExtraData);
++        if (apExtraData)
++            apThis->GetItemFromExtraData(item, apExtraData);
+ 
+-    QueueActorInventoryChange(apThis, InventoryChangeEvent(apThis->formID, std::move(item), true));
++        QueueActorInventoryChange(apThis, InventoryChangeEvent(apThis->formID, std::move(item), true));
++    }
+ 
+     ScopedInventoryOverride _;
+diff --git a/Code/client/Services/Generic/InventoryService.cpp b/Code/client/Services/Generic/InventoryService.cpp
+index 000000000..000000000 100644
+--- a/Code/client/Services/Generic/InventoryService.cpp
++++ b/Code/client/Services/Generic/InventoryService.cpp
+@@ -181,7 +181,12 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
+ 
+         ScopedInventoryOverride _;
+ 
+         if (acMessage.Drop)
+-            pActor->DropOrPickUpObject(acMessage.Item, nullptr, nullptr);
++        {
++            if (pActor->parentCell && pActor->GetNiNode())
++                pActor->DropOrPickUpObject(acMessage.Item, nullptr, nullptr);
++            else
++                pActor->AddOrRemoveItem(acMessage.Item);
++        }
+         else
+             pActor->AddOrRemoveItem(acMessage.Item);

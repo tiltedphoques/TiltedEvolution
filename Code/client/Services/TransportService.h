@@ -58,9 +58,9 @@ protected:
 private:
     World& m_world;
     entt::dispatcher& m_dispatcher;
-    bool m_connected;
+    bool m_connected{false};
     String m_serverPassword{};
-    uint32_t m_localPlayerId;
+    uint32_t m_localPlayerId{0};
     double m_lastPollTime{};
 
     entt::scoped_connection m_updateConnection;

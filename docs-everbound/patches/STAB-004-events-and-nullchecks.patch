@@ -1,0 +1,294 @@
+diff --git a/Code/client/Events/ActivateEvent.h b/Code/client/Events/ActivateEvent.h
+index 02b38448..53b7c6b7 100644
+--- a/Code/client/Events/ActivateEvent.h
++++ b/Code/client/Events/ActivateEvent.h
+@@ -1,18 +1,14 @@
+ #pragma once
+ 
+-struct TESObjectREFR;
+-struct Actor;
+-struct TESBoundObject;
+-
+ /**
+  * @brief In-game activation (i.e. interacting with an object).
+  */
+ struct ActivateEvent
+ {
+-    ActivateEvent(TESObjectREFR* apObject, Actor* apActivator, TESBoundObject* apObjectToGet, int32_t aCount, bool aDefaultProcessing, uint8_t aUnk1, TESObjectREFR::OpenState aPreActivationOpenState, bool aActivateFlag = false)
+-        : pObject(apObject)
+-        , pActivator(apActivator)
+-        , pObjectToGet(apObjectToGet)
++    ActivateEvent(uint32_t aObjectFormId, uint32_t aActivatorFormId, uint32_t aObjectToGetFormId, int32_t aCount, bool aDefaultProcessing, uint8_t aUnk1, TESObjectREFR::OpenState aPreActivationOpenState, bool aActivateFlag = false)
++        : ObjectFormId(aObjectFormId)
++        , ActivatorFormId(aActivatorFormId)
++        , ObjectToGetFormId(aObjectToGetFormId)
+         , Count(aCount)
+         , DefaultProcessing(aDefaultProcessing)
+         , Unk1(aUnk1)
+@@ -21,12 +17,12 @@ struct ActivateEvent
+     {
+     }
+ 
+-    TESObjectREFR* pObject;
+-    Actor* pActivator;
+-    TESBoundObject* pObjectToGet;
++    uint32_t ObjectFormId;
++    uint32_t ActivatorFormId;
++    uint32_t ObjectToGetFormId;
+     int32_t Count;
+     bool DefaultProcessing;
+     uint8_t Unk1;
+     TESObjectREFR::OpenState PreActivationOpenState;
+     bool ActivateFlag;
+-};
++};
+\ No newline at end of file
+diff --git a/Code/client/Games/Skyrim/TESObjectREFR.cpp b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+index e5852696..475f3a0f 100644
+--- a/Code/client/Games/Skyrim/TESObjectREFR.cpp
++++ b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+@@ -1041,7 +1041,7 @@ bool TP_MAKE_THISCALL(HookActivate, TESObjectREFR, TESObjectREFR* apActivator, u
+             openState = apThis->GetOpenState();
+ 
+         World::Get().GetRunner().Trigger(
+-            ActivateEvent(apThis, pActivator, apObjectToGet, aCount, aDefaultProcessing, aUnk1, openState)
++            ActivateEvent(apThis->formID, pActivator->formID, apObjectToGet ? apObjectToGet->formID : 0, aCount, aDefaultProcessing, aUnk1, openState)
+         );
+     }
+ 
+diff --git a/Code/client/Services/Generic/ObjectService.cpp b/Code/client/Services/Generic/ObjectService.cpp
+index b2140e2e..6f2deb4d 100644
+--- a/Code/client/Services/Generic/ObjectService.cpp
++++ b/Code/client/Services/Generic/ObjectService.cpp
+@@ -250,15 +250,21 @@ entt::entity ObjectService::CreateObjectEntity(const uint32_t acFormId, const ui
+ 
+ void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
+ {
++    TESObjectREFR* pObject = Cast<TESObjectREFR>(TESForm::GetById(acEvent.ObjectFormId));
++    Actor* pActivator = Cast<Actor>(TESForm::GetById(acEvent.ActivatorFormId));
++    if (!pObject || !pActivator)
++        return;
++
+     if (acEvent.ActivateFlag)
+     {
+-        acEvent.pObject->Activate(acEvent.pActivator, acEvent.Unk1, acEvent.pObjectToGet, acEvent.Count, acEvent.DefaultProcessing);
++        TESBoundObject* pObjectToGet = acEvent.ObjectToGetFormId != 0 ? Cast<TESBoundObject>(TESForm::GetById(acEvent.ObjectToGetFormId)) : nullptr;
++        pObject->Activate(pActivator, acEvent.Unk1, pObjectToGet, acEvent.Count, acEvent.DefaultProcessing);
+     }
+ 
+     if (!m_transport.IsConnected())
+         return;
+ 
+-    if (Lock* pLock = acEvent.pObject->GetLock())
++    if (Lock* pLock = pObject->GetLock())
+     {
+         if (pLock->flags & 0xFF)
+             return;
+@@ -266,16 +272,16 @@ void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
+ 
+     ActivateRequest request;
+ 
+-    if (!m_world.GetModSystem().GetServerModId(acEvent.pObject->formID, request.Id))
++    if (!m_world.GetModSystem().GetServerModId(pObject->formID, request.Id))
+     {
+-        spdlog::error("Server form id not found for object form id {:X}", acEvent.pObject->formID);
++        spdlog::error("Server form id not found for object form id {:X}", pObject->formID);
+         return;
+     }
+ 
+-    TESObjectCELL* pCell = acEvent.pObject->GetParentCellEx();
++    TESObjectCELL* pCell = pObject->GetParentCellEx();
+     if (!pCell)
+     {
+-        spdlog::error("Activated object has no parent cell: {:X}", acEvent.pObject->formID);
++        spdlog::error("Activated object has no parent cell: {:X}", pObject->formID);
+         return;
+     }
+ 
+@@ -286,7 +292,7 @@ void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
+     }
+ 
+     auto view = m_world.view<FormIdComponent>();
+-    const auto pEntity = std::find_if(std::begin(view), std::end(view), [id = acEvent.pActivator->formID, view](entt::entity entity) { return view.get<FormIdComponent>(entity).Id == id; });
++    const auto pEntity = std::find_if(std::begin(view), std::end(view), [id = pActivator->formID, view](entt::entity entity) { return view.get<FormIdComponent>(entity).Id == id; });
+ 
+     if (pEntity == std::end(view))
+     {
+@@ -353,6 +359,8 @@ void ObjectService::OnLockChange(const LockChangeEvent& acEvent) noexcept
+     }
+ 
+     const auto* const pObject = Cast<TESObjectREFR>(TESForm::GetById(acEvent.FormId));
++    if (!pObject)
++        return;
+ 
+     TESObjectCELL* pCell = pObject->GetParentCellEx();
+     if (!pCell)
+diff --git a/Code/client/Events/SpellCastEvent.h b/Code/client/Events/SpellCastEvent.h
+index 20776f13..ba4b447b 100644
+--- a/Code/client/Events/SpellCastEvent.h
++++ b/Code/client/Events/SpellCastEvent.h
+@@ -1,20 +1,22 @@
+ #pragma once
+ 
+-struct ActorMagicCaster;
+-
+ /**
+  * @brief Dispatched when a spell has been cast locally.
+  */
+ struct SpellCastEvent
+ {
+-    SpellCastEvent(ActorMagicCaster* apCaster, uint32_t aSpellId, uint32_t aDesiredTargetID)
+-        : pCaster(apCaster)
++    SpellCastEvent(uint32_t aCasterActorFormId, uint32_t aCastingSource, bool aIsDualCasting, uint32_t aSpellId, uint32_t aDesiredTargetID)
++        : CasterActorFormId(aCasterActorFormId)
++        , CastingSource(aCastingSource)
++        , IsDualCasting(aIsDualCasting)
+         , SpellId(aSpellId)
+         , DesiredTargetID(aDesiredTargetID)
+     {
+     }
+ 
+-    ActorMagicCaster* pCaster;
++    uint32_t CasterActorFormId;
++    uint32_t CastingSource;
++    bool IsDualCasting;
+     uint32_t SpellId;
+     uint32_t DesiredTargetID;
+ };
+diff --git a/Code/client/Games/Skyrim/Magic/ActorMagicCaster.cpp b/Code/client/Games/Skyrim/Magic/ActorMagicCaster.cpp
+index 12ff6482..1c15ad22 100644
+--- a/Code/client/Games/Skyrim/Magic/ActorMagicCaster.cpp
++++ b/Code/client/Games/Skyrim/Magic/ActorMagicCaster.cpp
+@@ -41,7 +41,7 @@ void TP_MAKE_THISCALL(HookSpellCast, ActorMagicCaster, bool abSuccess, int32_t a
+     }
+ 
+     if (apSpell)
+-        World::Get().GetRunner().Trigger(SpellCastEvent(apThis, apSpell->formID, targetFormId));
++        World::Get().GetRunner().Trigger(SpellCastEvent(apThis->pCasterActor->formID, apThis->GetCastingSource(), apThis->GetIsDualCasting(), apSpell->formID, targetFormId));
+ 
+     TiltedPhoques::ThisCall(RealSpellCast, apThis, abSuccess, auiTargetCount, apSpell);
+ }
+diff --git a/Code/client/Services/Generic/MagicService.cpp b/Code/client/Services/Generic/MagicService.cpp
+index cfbbe104..32b6a1c3 100644
+--- a/Code/client/Services/Generic/MagicService.cpp
++++ b/Code/client/Services/Generic/MagicService.cpp
+@@ -62,7 +62,8 @@ void MagicService::OnSpellCastEvent(const SpellCastEvent& acEvent) const noexcep
+     if (!m_transport.IsConnected())
+         return;
+ 
+-    if (!acEvent.pCaster->pCasterActor || !acEvent.pCaster->pCasterActor->GetNiNode())
++    Actor* pCasterActor = Cast<Actor>(TESForm::GetById(acEvent.CasterActorFormId));
++    if (!pCasterActor || !pCasterActor->GetNiNode())
+     {
+         spdlog::warn("Spell cast event has no actor or actor is not loaded");
+         return;
+@@ -89,7 +90,7 @@ void MagicService::OnSpellCastEvent(const SpellCastEvent& acEvent) const noexcep
+         }
+     }
+ 
+-    uint32_t formId = acEvent.pCaster->pCasterActor->formID;
++    uint32_t formId = acEvent.CasterActorFormId;
+ 
+     auto view = m_world.view<FormIdComponent, LocalComponent>();
+     const auto casterEntityIt = std::find_if(std::begin(view), std::end(view), [formId, view](entt::entity entity) { return view.get<FormIdComponent>(entity).Id == formId; });
+@@ -102,8 +103,8 @@ void MagicService::OnSpellCastEvent(const SpellCastEvent& acEvent) const noexcep
+     SpellCastRequest request{};
+ 
+     request.CasterId = localComponent.Id;
+-    request.CastingSource = acEvent.pCaster->GetCastingSource();
+-    request.IsDualCasting = acEvent.pCaster->GetIsDualCasting();
++    request.CastingSource = acEvent.CastingSource;
++    request.IsDualCasting = acEvent.IsDualCasting;
+ 
+     if (!m_world.GetModSystem().GetServerModId(acEvent.SpellId, request.SpellFormId))
+     {
+@@ -147,11 +148,17 @@ void MagicService::OnNotifySpellCast(const NotifySpellCast& acMessage) const noe
+     auto formIdComponent = remoteView.get<FormIdComponent>(*remoteIt);
+     TESForm* pForm = TESForm::GetById(formIdComponent.Id);
+     Actor* pActor = Cast<Actor>(pForm);
++    if (!pActor)
++    {
++        spdlog::warn("{}: actor form {:X} not found.", __FUNCTION__, formIdComponent.Id);
++        return;
++    }
+ 
+     pActor->GenerateMagicCasters();
+ 
+     // Only left hand casters need dual casting (?)
+-    pActor->casters[CS::LEFT_HAND]->SetDualCasting(acMessage.IsDualCasting);
++    if (pActor->casters[CS::LEFT_HAND])
++        pActor->casters[CS::LEFT_HAND]->SetDualCasting(acMessage.IsDualCasting);
+ 
+     if (acMessage.CastingSource >= 4)
+     {
+@@ -282,6 +289,11 @@ void MagicService::OnNotifyInterruptCast(const NotifyInterruptCast& acMessage) c
+ 
+     const TESForm* pForm = TESForm::GetById(formIdComponent.Id);
+     Actor* pActor = Cast<Actor>(pForm);
++    if (!pActor)
++    {
++        spdlog::warn("{}: actor form {:X} not found.", __FUNCTION__, formIdComponent.Id);
++        return;
++    }
+ 
+     pActor->GenerateMagicCasters();
+ 
+diff --git a/Code/client/Services/Generic/CharacterService.cpp b/Code/client/Services/Generic/CharacterService.cpp
+index 7d3ac21a..8902372b 100644
+--- a/Code/client/Services/Generic/CharacterService.cpp
++++ b/Code/client/Services/Generic/CharacterService.cpp
+@@ -230,10 +230,16 @@ void CharacterService::DeleteTempActor(const uint32_t aFormId) noexcept
+ void CharacterService::OnActorAdded(const ActorAddedEvent& acEvent) noexcept
+ {
+     Actor* pActor = Cast<Actor>(TESForm::GetById(acEvent.FormId));
++    if (!pActor)
++    {
++        spdlog::warn("{}: actor form {:X} not found.", __FUNCTION__, acEvent.FormId);
++        return;
++    }
+ 
+     if (acEvent.FormId == 0x14)
+     {
+-        pActor->GetExtension()->SetPlayer(true);
++        if (auto* pExtension = pActor->GetExtension())
++            pExtension->SetPlayer(true);
+     }
+ 
+     entt::entity entity;
+@@ -249,8 +255,8 @@ void CharacterService::OnActorAdded(const ActorAddedEvent& acEvent) noexcept
+ 
+     if (it != std::end(view))
+     {
+-        Actor* pActor = Cast<Actor>(TESForm::GetById(acEvent.FormId));
+-        pActor->GetExtension()->SetRemote(true);
++        if (auto* pExtension = pActor->GetExtension())
++            pExtension->SetRemote(true);
+ 
+         entity = *it;
+     }
+@@ -921,6 +927,11 @@ void CharacterService::OnBeastFormChange(const BeastFormChangeEvent& acEvent) co
+     auto view = m_world.view<FormIdComponent>();
+ 
+     const auto it = std::find_if(view.begin(), view.end(), [view](auto entity) { return view.get<FormIdComponent>(entity).Id == 0x14; });
++    if (it == view.end())
++    {
++        spdlog::warn("{}: player entity not found.", __FUNCTION__);
++        return;
++    }
+ 
+     std::optional<uint32_t> serverIdRes = Utils::GetServerId(*it);
+     if (!serverIdRes.has_value())
+diff --git a/Code/client/Services/Generic/InventoryService.cpp b/Code/client/Services/Generic/InventoryService.cpp
+index 8d9f2c78..ee801626 100644
+--- a/Code/client/Services/Generic/InventoryService.cpp
++++ b/Code/client/Services/Generic/InventoryService.cpp
+@@ -307,6 +307,9 @@ void InventoryService::RunWeaponStateUpdates() noexcept
+     {
+         const auto& formIdComponent = view.get<FormIdComponent>(entity);
+         Actor* const pActor = Cast<Actor>(TESForm::GetById(formIdComponent.Id));
++        if (!pActor)
++            continue;
++
+         auto& localComponent = view.get<LocalComponent>(entity);
+ 
+         bool isWeaponDrawn = pActor->actorState.IsWeaponDrawn();

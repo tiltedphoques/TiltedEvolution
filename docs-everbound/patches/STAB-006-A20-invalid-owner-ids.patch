@@ -1,0 +1,31 @@
+diff --git a/Code/server/Components/OwnerComponent.h b/Code/server/Components/OwnerComponent.h
+--- a/Code/server/Components/OwnerComponent.h
++++ b/Code/server/Components/OwnerComponent.h
+@@ -24,5 +24,5 @@
+ 
+     Player* pOwner;
+     uint32_t OwnershipEpoch;
+-    Vector<const Player*> InvalidOwners{};
++    Vector<uint32_t> InvalidOwners{};
+ };
+diff --git a/Code/server/Services/CharacterService.cpp b/Code/server/Services/CharacterService.cpp
+--- a/Code/server/Services/CharacterService.cpp
++++ b/Code/server/Services/CharacterService.cpp
+@@ -311,7 +311,7 @@
+     if (message.Reason == OwnershipReleaseReason::Relinquish)
+         ownerComponent.InvalidOwners.clear();
+ 
+-    ownerComponent.InvalidOwners.push_back(acMessage.pPlayer);
++    ownerComponent.InvalidOwners.push_back(acMessage.pPlayer->GetId());
+ 
+     TransferToNextOwner(cEntity, OwnershipTransferReason::Relinquish);
+ }
+@@ -891,7 +891,7 @@
+         if (pPlayer == ownerComponent.GetOwner())
+             continue;
+ 
+-        if (std::find(ownerComponent.InvalidOwners.begin(), ownerComponent.InvalidOwners.end(), pPlayer) != ownerComponent.InvalidOwners.end())
++        if (std::find(ownerComponent.InvalidOwners.begin(), ownerComponent.InvalidOwners.end(), pPlayer->GetId()) != ownerComponent.InvalidOwners.end())
+             continue;
+ 
+         if (!pPlayer->GetCellComponent().IsInRange(cellIdComponent, characterComponent.IsDragon()))

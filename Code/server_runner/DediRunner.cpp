@@ -100,7 +100,7 @@ void DediRunner::ReadStdin(uv_stream_t* apStream, ssize_t aRead, const uv_buf_t*
     if (aRead < 0)
     {
         if (aRead == UV_EOF)
-            uv_close(reinterpret_cast<uv_handle_t*>(&apStream), nullptr);
+            uv_close(reinterpret_cast<uv_handle_t*>(apStream), nullptr);
     }
     else if (aRead > 0)
     {

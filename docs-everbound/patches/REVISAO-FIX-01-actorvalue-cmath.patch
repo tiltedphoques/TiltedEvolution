@@ -1,0 +1,13 @@
+diff --git a/Code/server/Services/ActorValueService.cpp b/Code/server/Services/ActorValueService.cpp
+index 306f8de8..a3d8310b 100644
+--- a/Code/server/Services/ActorValueService.cpp
++++ b/Code/server/Services/ActorValueService.cpp
+@@ -11,6 +11,8 @@
+ #include <Messages/NotifyHealthChangeBroadcast.h>
+ #include <Messages/NotifyDeathStateChange.h>
+ 
++#include <cmath>
++
+ ActorValueService::ActorValueService(World& aWorld, entt::dispatcher& aDispatcher) noexcept
+     : m_world(aWorld)
+ {

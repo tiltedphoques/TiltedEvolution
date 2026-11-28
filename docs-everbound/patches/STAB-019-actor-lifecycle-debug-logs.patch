@@ -1,0 +1,87 @@
+diff --git a/Code/client/Services/Generic/ActorValueService.cpp b/Code/client/Services/Generic/ActorValueService.cpp
+index b3f309a..c9e921b 100644
+--- a/Code/client/Services/Generic/ActorValueService.cpp
++++ b/Code/client/Services/Generic/ActorValueService.cpp
+@@ -260,6 +260,8 @@ void ActorValueService::RunDeathStateUpdates() noexcept
+             localComponent.IsDead = isDead;
+ 
+             spdlog::info("Sending death state {} for local actor {:X}, server id: {:X}", isDead, pActor->formID, localComponent.Id);
++            if (spdlog::should_log(spdlog::level::debug))
++                spdlog::debug("actor_lifecycle event=death_send formId={:X} serverId={:X} epoch={} owner=local isDead={}", pActor->formID, localComponent.Id, localComponent.OwnershipEpoch, isDead);
+ 
+             RequestDeathStateChange requestChange;
+             requestChange.Id = localComponent.Id;
+@@ -412,6 +414,11 @@ void ActorValueService::OnDeathStateChange(const NotifyDeathStateChange& acMessa
+     if (pActor->IsDead() != acMessage.IsDead)
+     {
+         spdlog::info("Applying death state {} to remote actor {:X}, server id: {:X}", acMessage.IsDead, pActor->formID, acMessage.Id);
++        if (spdlog::should_log(spdlog::level::debug))
++        {
++            const auto& remote = view.get<RemoteComponent>(*it);
++            spdlog::debug("actor_lifecycle event=death_apply formId={:X} serverId={:X} epoch={} owner=remote isDead={}", pActor->formID, acMessage.Id, remote.OwnershipEpoch, acMessage.IsDead);
++        }
+         acMessage.IsDead ? pActor->Kill() : pActor->Respawn();
+     }
+ }
+diff --git a/Code/client/Services/Generic/CharacterService.cpp b/Code/client/Services/Generic/CharacterService.cpp
+index 8902372..906d13e 100644
+--- a/Code/client/Services/Generic/CharacterService.cpp
++++ b/Code/client/Services/Generic/CharacterService.cpp
+@@ -156,6 +156,8 @@ void CharacterService::ReconcileActorData(
+         if (acActorData.IsDead)
+         {
+             spdlog::info("Killing actor {:X} to match server state, local owner: {}", apActor->formID, aIsLocalOwner);
++            if (spdlog::should_log(spdlog::level::debug))
++                spdlog::debug("actor_lifecycle event=reconcile_kill formId={:X} serverId={:X} epoch={} owner={}", apActor->formID, m_world.try_get<RemoteComponent>(aEntity) ? m_world.get<RemoteComponent>(aEntity).Id : 0u, aOwnershipEpoch, aIsLocalOwner ? "local" : "remote");
+             apActor->Kill();
+         }
+         // Respawn resets the reference, which re-rolls leveled actors and reloads their 3D. The owner would
+@@ -598,6 +600,8 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage)
+     }
+ 
+     spdlog::info("CharacterSpawnRequest, server id: {:X}, form id: {:X}, dead: {}", acMessage.ServerId, pActor->formID, acMessage.IsDead);
++    if (spdlog::should_log(spdlog::level::debug))
++        spdlog::debug("actor_lifecycle event=spawn formId={:X} serverId={:X} epoch={} owner=remote playerId={:X} isPlayer={} isDead={}", pActor->formID, acMessage.ServerId, acMessage.OwnershipEpoch, acMessage.PlayerId, acMessage.IsPlayer, acMessage.IsDead);
+ 
+     // Pending reconciliation re-enables the actor after applying the owner's pick.
+     if (pActor->IsDisabled() && pActor->GetExtension()->Reconciliation != ActorExtension::ReconciliationStage::WaitingForDisable)
+@@ -816,6 +820,8 @@ void CharacterService::OnOwnershipTransfer(const NotifyOwnershipTransfer& acMess
+                 m_world.emplace<RemoteComponent>(cEntity, acMessage.ServerId, cachedRefId, acMessage.OwnershipEpoch);
+ 
+             spdlog::warn("Declined ownership of actor {:X} at epoch {} because the actor is not ready", acMessage.ServerId, acMessage.OwnershipEpoch);
++            if (spdlog::should_log(spdlog::level::debug))
++                spdlog::debug("actor_lifecycle event=ownership_decline formId={:X} serverId={:X} oldEpoch={} newEpoch={} owner={:X}", cachedRefId, acMessage.ServerId, currentEpoch, acMessage.OwnershipEpoch, acMessage.OwnerPlayerId);
+             DeclineOwnership(acMessage.ServerId, acMessage.OwnershipEpoch);
+             return;
+         }
+@@ -838,6 +844,8 @@ void CharacterService::OnOwnershipTransfer(const NotifyOwnershipTransfer& acMess
+         // LocalComponent is installed only after canonical reconciliation is complete.
+         pActor->GetExtension()->SetRemote(false);
+         spdlog::info("Gained ownership of actor {:X} at epoch {}", acMessage.ServerId, acMessage.OwnershipEpoch);
++        if (spdlog::should_log(spdlog::level::debug))
++            spdlog::debug("actor_lifecycle event=ownership_transfer formId={:X} serverId={:X} oldEpoch={} newEpoch={} owner={:X} role=local", pFormIdComponent->Id, acMessage.ServerId, currentEpoch, acMessage.OwnershipEpoch, acMessage.OwnerPlayerId);
+         return;
+     }
+ 
+@@ -869,6 +877,8 @@ void CharacterService::OnOwnershipTransfer(const NotifyOwnershipTransfer& acMess
+         ApplyLeveledNpcPick(pActor, acMessage.LeveledNpcPickId);
+ 
+     spdlog::info("Actor {:X} is now owned by player {:X} at epoch {}", acMessage.ServerId, acMessage.OwnerPlayerId, acMessage.OwnershipEpoch);
++    if (spdlog::should_log(spdlog::level::debug))
++        spdlog::debug("actor_lifecycle event=ownership_transfer formId={:X} serverId={:X} oldEpoch={} newEpoch={} owner={:X} role=remote", pActor ? pActor->formID : 0u, acMessage.ServerId, currentEpoch, acMessage.OwnershipEpoch, acMessage.OwnerPlayerId);
+ }
+ 
+ void CharacterService::OnRemoveCharacter(const NotifyRemoveCharacter& acMessage) const noexcept
+@@ -879,6 +889,12 @@ void CharacterService::OnRemoveCharacter(const NotifyRemoveCharacter& acMessage)
+ 
+     if (itor != std::end(view))
+     {
++        if (spdlog::should_log(spdlog::level::debug))
++        {
++            const auto* pFormIdComponent = m_world.try_get<FormIdComponent>(*itor);
++            const auto& remote = view.get<RemoteComponent>(*itor);
++            spdlog::debug("actor_lifecycle event=remove formId={:X} serverId={:X} epoch={} owner=remote", pFormIdComponent ? pFormIdComponent->Id : 0u, acMessage.ServerId, remote.OwnershipEpoch);
++        }
+         if (auto* pFormIdComponent = m_world.try_get<FormIdComponent>(*itor))
+         {
+             Actor* pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id));

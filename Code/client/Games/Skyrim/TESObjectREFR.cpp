@@ -512,6 +512,9 @@ TESObjectCELL* TESObjectREFR::GetParentCellEx() const noexcept
 
 void TESObjectREFR::GetItemFromExtraData(Inventory::Entry& arEntry, ExtraDataList* apExtraDataList) noexcept
 {
+    if (!apExtraDataList)
+        return;
+
     auto& modSystem = World::Get().GetModSystem();
 
     if (ExtraCount* pExtraCount = Cast<ExtraCount>(apExtraDataList->GetByType(ExtraDataType::Count)))
@@ -526,16 +529,20 @@ void TESObjectREFR::GetItemFromExtraData(Inventory::Entry& arEntry, ExtraDataLis
 
     if (ExtraEnchantment* pExtraEnchantment = Cast<ExtraEnchantment>(apExtraDataList->GetByType(ExtraDataType::Enchantment)))
     {
-        TP_ASSERT(pExtraEnchantment->pEnchantment, "Null enchantment in ExtraEnchantment");
-
-        modSystem.GetServerModId(pExtraEnchantment->pEnchantment->formID, arEntry.ExtraEnchantId);
+        if (!pExtraEnchantment->pEnchantment)
+        {
+            spdlog::warn("{}: null enchantment in ExtraEnchantment", __FUNCTION__);
+        }
+        else
+        {
+            modSystem.GetServerModId(pExtraEnchantment->pEnchantment->formID, arEntry.ExtraEnchantId);
 
         if (pExtraEnchantment->pEnchantment->formID & 0xFF000000)
         {
             for (EffectItem* pEffectItem : pExtraEnchantment->pEnchantment->listOfEffects)
             {
                 TP_ASSERT(pEffectItem, "pEffectItem is null.");
-                if (!pEffectItem)
+                if (!pEffectItem || !pEffectItem->pEffectSetting)
                     continue;
 
                 Inventory::EffectItem effect;
@@ -551,6 +558,7 @@ void TESObjectREFR::GetItemFromExtraData(Inventory::Entry& arEntry, ExtraDataLis
             TESForm* pObject = TESForm::GetById(objectId);
             if (pObject)
                 arEntry.EnchantData.IsWeapon = pObject->formType == FormType::Weapon;
+        }
         }
 
         arEntry.ExtraEnchantCharge = pExtraEnchantment->usCharge;
@@ -622,9 +630,14 @@ ExtraDataList* TESObjectREFR::GetExtraDataFromItem(const Inventory::Entry& arEnt
             pEnchantment = Cast<EnchantmentItem>(TESForm::GetById(enchantId));
         }
 
-        TP_ASSERT(pEnchantment, "No Enchantment created or found.");
-
-        pExtraDataList->SetEnchantmentData(pEnchantment, arEntry.ExtraEnchantCharge, arEntry.ExtraEnchantRemoveUnequip);
+        // Null when the enchantment (or all of a created one's effects) comes from a mod this client doesn't have.
+        // Attaching a null enchantment crashes later when the item is equipped or shown, so sync the item without it.
+        if (pEnchantment)
+            pExtraDataList->SetEnchantmentData(pEnchantment, arEntry.ExtraEnchantCharge, arEntry.ExtraEnchantRemoveUnequip);
+        else
+            spdlog::warn(
+                "Item {:X}:{:X}: skipping enchantment {:X}:{:X}, not available on this client (missing mod?)", arEntry.BaseId.ModId, arEntry.BaseId.BaseId,
+                arEntry.ExtraEnchantId.ModId, arEntry.ExtraEnchantId.BaseId);
     }
 
     if (arEntry.ExtraPoisonId != 0)
@@ -908,11 +921,13 @@ void TESObjectREFR::AddOrRemoveItem(const Inventory::Entry& arEntry, bool aIsSet
         spdlog::debug("Adding item {:X}, count {}", pObject->formID, arEntry.Count);
         AddObjectToContainer(pObject, pExtraDataList, arEntry.Count, nullptr);
 
-        // TODO: check Actor cast first?
-        if (isWorn)
-            EquipManager::Get()->Equip(Cast<Actor>(this), pObject, nullptr, arEntry.Count, DefaultObjectManager::Get().rightEquipSlot, false, true, false, false);
-        else if (isWornLeft)
-            EquipManager::Get()->Equip(Cast<Actor>(this), pObject, nullptr, arEntry.Count, DefaultObjectManager::Get().leftEquipSlot, false, true, false, false);
+        if (Actor* pSelfActor = Cast<Actor>(this))
+        {
+            if (isWorn)
+                EquipManager::Get()->Equip(pSelfActor, pObject, nullptr, arEntry.Count, DefaultObjectManager::Get().rightEquipSlot, false, true, false, false);
+            else if (isWornLeft)
+                EquipManager::Get()->Equip(pSelfActor, pObject, nullptr, arEntry.Count, DefaultObjectManager::Get().leftEquipSlot, false, true, false, false);
+        }
     }
     else if (arEntry.Count < 0)
     {
@@ -1041,7 +1056,7 @@ bool TP_MAKE_THISCALL(HookActivate, TESObjectREFR, TESObjectREFR* apActivator, u
             openState = apThis->GetOpenState();
 
         World::Get().GetRunner().Trigger(
-            ActivateEvent(apThis, pActivator, apObjectToGet, aCount, aDefaultProcessing, aUnk1, openState)
+            ActivateEvent(apThis->formID, pActivator->formID, apObjectToGet ? apObjectToGet->formID : 0, aCount, aDefaultProcessing, aUnk1, openState)
         );
     }
 

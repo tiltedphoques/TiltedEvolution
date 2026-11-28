@@ -22,7 +22,18 @@ target(name)
             local bindir = path.join(linkdir, "..", "bin")
             os.cp(bindir, target:installdir())
         end
-        -- copy ui
+        -- copy the built UI (pnpm --prefix Code/skyrim_ui deploy:production -> Code/skyrim_ui/dist/UI);
+        -- the game loads <exe dir>\UI\index.html (TiltedUI OverlayApp.cpp). xmake does not build the UI,
+        -- so only copy it when it exists and say so loudly when it does not.
+        local builtui = path.join(target:scriptdir(), "..", "skyrim_ui", "dist", "UI")
+        if os.isfile(path.join(builtui, "index.html")) then
+            local uidest = path.join(target:installdir(), "bin", "UI")
+            os.mkdir(uidest)
+            os.cp(path.join(builtui, "*"), uidest)
+        else
+            cprint("${yellow}warning: ${clear}%s not found; run `pnpm --prefix Code/skyrim_ui install && pnpm --prefix Code/skyrim_ui deploy:production` before `xmake install` or the package will have no UI", builtui)
+        end
+        -- copy ui assets
         local uidir = path.join(target:scriptdir(), "..", "skyrim_ui", "src")
         os.cp(path.join(uidir, "assets", "images", "cursor.dds"), path.join(target:installdir(), "bin", "assets", "images", "cursor.dds"))
         os.cp(path.join(uidir, "assets", "images", "cursor.png"), path.join(target:installdir(), "bin", "assets", "images", "cursor.png"))

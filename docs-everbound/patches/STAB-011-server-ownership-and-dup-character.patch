@@ -1,0 +1,170 @@
+diff --git a/Code/server/Services/CharacterService.cpp b/Code/server/Services/CharacterService.cpp
+index 20184964..36bb548d 100644
+--- a/Code/server/Services/CharacterService.cpp
++++ b/Code/server/Services/CharacterService.cpp
+@@ -531,6 +531,11 @@ void CharacterService::OnNewPackageRequest(const PacketEvent<NewPackageRequest>&
+     notify.PackageId = message.PackageId;
+ 
+     const entt::entity cEntity = static_cast<entt::entity>(message.ActorId);
++    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
++    const auto it = ownerView.find(cEntity);
++    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
++        return;
++
+     if (!GameServer::Get()->SendToPlayersInRange(notify, cEntity, acMessage.GetSender()))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+@@ -598,6 +603,11 @@ void CharacterService::OnDialogueRequest(const PacketEvent<DialogueRequest>& acM
+     notify.ScenePhase = message.ScenePhase;
+ 
+     const entt::entity cEntity = static_cast<entt::entity>(message.ServerId);
++    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
++    const auto it = ownerView.find(cEntity);
++    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
++        return;
++
+     if (!GameServer::Get()->SendToPlayersInRange(notify, cEntity, acMessage.GetSender()))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+@@ -613,6 +623,11 @@ void CharacterService::OnSubtitleRequest(const PacketEvent<SubtitleRequest>& acM
+     notify.ScenePhase = message.ScenePhase;
+ 
+     const entt::entity cEntity = static_cast<entt::entity>(message.ServerId);
++    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
++    const auto it = ownerView.find(cEntity);
++    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
++        return;
++
+     if (!GameServer::Get()->SendToPlayersInRange(notify, cEntity, acMessage.GetSender()))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+@@ -624,9 +639,15 @@ void CharacterService::CreateCharacter(const PacketEvent<AssignCharacterRequest>
+     const auto gameId = message.ReferenceId;
+     const auto baseId = message.FormId;
+ 
+-    const auto cEntity = m_world.create();
+     const auto isTemporary = gameId.ModId == std::numeric_limits<uint32_t>::max();
+     const auto isPlayer = (gameId.ModId == 0 && gameId.BaseId == 0x14);
++    if (isPlayer && acMessage.pPlayer->GetCharacter().has_value())
++    {
++        spdlog::warn("Player {:X} sent duplicate player AssignCharacterRequest", acMessage.pPlayer->GetId());
++        return;
++    }
++
++    const auto cEntity = m_world.create();
+     const auto isCustom = isPlayer || isTemporary;
+ 
+     // For player characters and temporary forms
+diff --git a/Code/server/Services/ActorValueService.cpp b/Code/server/Services/ActorValueService.cpp
+index bf711b5d..306f8de8 100644
+--- a/Code/server/Services/ActorValueService.cpp
++++ b/Code/server/Services/ActorValueService.cpp
+@@ -78,23 +78,23 @@ void ActorValueService::OnHealthChangeBroadcast(const PacketEvent<RequestHealthC
+ {
+     auto& message = acMessage.Packet;
+ 
++    if (!std::isfinite(message.DeltaHealth))
++        return;
++
+     // TODO(cosideci): should server side health not be updated?
+     auto actorValuesView = m_world.view<ActorValuesComponent, OwnerComponent>();
++    const entt::entity cEntity = static_cast<entt::entity>(message.Id);
++    auto it = actorValuesView.find(cEntity);
++    if (it == actorValuesView.end())
++        return;
+ 
+-    auto it = actorValuesView.find(static_cast<entt::entity>(message.Id));
+-
+-    if (it != actorValuesView.end())
+-    {
+-        auto& actorValuesComponent = actorValuesView.get<ActorValuesComponent>(*it);
+-        auto currentHealth = actorValuesComponent.CurrentActorValues.ActorValuesList[24];
+-        actorValuesComponent.CurrentActorValues.ActorValuesList[24] = currentHealth - message.DeltaHealth;
+-    }
++    auto& actorValuesComponent = actorValuesView.get<ActorValuesComponent>(*it);
++    auto currentHealth = actorValuesComponent.CurrentActorValues.ActorValuesList[24];
++    actorValuesComponent.CurrentActorValues.ActorValuesList[24] = currentHealth - message.DeltaHealth;
+ 
+     NotifyHealthChangeBroadcast notify;
+     notify.Id = message.Id;
+     notify.DeltaHealth = message.DeltaHealth;
+-
+-    const entt::entity cEntity = static_cast<entt::entity>(message.Id);
+     if (!GameServer::Get()->SendToPlayersInRange(notify, cEntity, acMessage.pPlayer))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+diff --git a/Code/server/Services/CombatService.cpp b/Code/server/Services/CombatService.cpp
+index 6320fd9a..cd68fbb8 100644
+--- a/Code/server/Services/CombatService.cpp
++++ b/Code/server/Services/CombatService.cpp
+@@ -51,6 +51,11 @@ void CombatService::OnProjectileLaunchRequest(const PacketEvent<ProjectileLaunch
+     notify.UnkBool2 = packet.UnkBool2;
+ 
+     const auto cShooterEntity = static_cast<entt::entity>(packet.ShooterID);
++    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
++    const auto it = ownerView.find(cShooterEntity);
++    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
++        return;
++
+     if (!GameServer::Get()->SendToPlayersInRange(notify, cShooterEntity, acMessage.GetSender()))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+diff --git a/Code/server/Services/MagicService.cpp b/Code/server/Services/MagicService.cpp
+index e12262eb..5e4604b9 100644
+--- a/Code/server/Services/MagicService.cpp
++++ b/Code/server/Services/MagicService.cpp
+@@ -33,6 +33,11 @@ void MagicService::OnSpellCastRequest(const PacketEvent<SpellCastRequest>& acMes
+     notify.DesiredTarget = message.DesiredTarget;
+ 
+     const auto entity = static_cast<entt::entity>(message.CasterId);
++    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
++    const auto it = ownerView.find(entity);
++    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
++        return;
++
+     if (!GameServer::Get()->SendToPlayersInRange(notify, entity, acMessage.GetSender()))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+@@ -46,6 +51,11 @@ void MagicService::OnInterruptCastRequest(const PacketEvent<InterruptCastRequest
+     notify.CastingSource = message.CastingSource;
+ 
+     const auto entity = static_cast<entt::entity>(message.CasterId);
++    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
++    const auto it = ownerView.find(entity);
++    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
++        return;
++
+     if (!GameServer::Get()->SendToPlayersInRange(notify, entity, acMessage.GetSender()))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+@@ -65,6 +75,18 @@ void MagicService::OnAddTargetRequest(const PacketEvent<AddTargetRequest>& acMes
+     notify.ApplyStaminaPerkBonus = message.ApplyStaminaPerkBonus;
+ 
+     const auto entity = static_cast<entt::entity>(message.TargetId);
++    const auto casterEntity = static_cast<entt::entity>(message.CasterId);
++    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
++    const auto targetIt = ownerView.find(entity);
++    if (targetIt == ownerView.end())
++        return;
++
++    const auto casterIt = ownerView.find(casterEntity);
++    const bool isTargetOwner = ownerView.get<OwnerComponent>(*targetIt).GetOwner() == acMessage.pPlayer;
++    const bool isCasterOwner = casterIt != ownerView.end() && ownerView.get<OwnerComponent>(*casterIt).GetOwner() == acMessage.pPlayer;
++    if (!isTargetOwner && !isCasterOwner)
++        return;
++
+     if (!GameServer::Get()->SendToPlayersInRange(notify, entity, acMessage.GetSender()))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }
+@@ -80,6 +102,11 @@ void MagicService::OnRemoveSpellRequest(const PacketEvent<RemoveSpellRequest>& a
+     //spdlog::info(__FUNCTION__ ": TargetId: {}, Spell baseId: {}", notify.TargetId, notify.SpellId.BaseId);
+ 
+     const auto entity = static_cast<entt::entity>(message.TargetId);
++    const auto ownerView = m_world.view<OwnerComponent, CharacterComponent>();
++    const auto it = ownerView.find(entity);
++    if (it == ownerView.end() || ownerView.get<OwnerComponent>(*it).GetOwner() != acMessage.pPlayer)
++        return;
++
+     if (!GameServer::Get()->SendToPlayersInRange(notify, entity, acMessage.GetSender()))
+         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
+ }

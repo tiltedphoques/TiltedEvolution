@@ -223,6 +223,11 @@ int main(int argc, char** argv)
     if (!cpRunner->IsValid())
         return 0;
 
+    // The logger above is created before the DediRunner loads STServer.ini and the command line, so the level it read
+    // was the default ("info") and sLogLevel never took effect. Apply the loaded value now (STAB-019: without it the
+    // server's debug lines, such as the death-state relay, could never be enabled).
+    spdlog::default_logger()->set_level(spdlog::level::from_str(sLogLevel.value()));
+
     if (bConsole)
     {
         cpRunner->StartTerminalIO();

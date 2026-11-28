@@ -68,18 +68,17 @@ bool ESLoader::LoadLoadOrder()
     uint8_t standardId = 0x0;
     uint16_t liteId = 0x0;
 
-    while (!loadOrderFile.eof())
+    String line;
+    while (std::getline(loadOrderFile, line))
     {
-        String line;
-        std::getline(loadOrderFile, line);
-        if (line[0] == '#' || line.empty())
+        // On Linux, the carriage return won't be taken into account
+        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
+
+        if (line.empty() || line[0] == '#')
             continue;
 
         PluginData plugin;
         plugin.m_filename = line;
-
-        // On Linux, the carriage return won't be taken into account
-        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
 
         char extensionType = line.back();
 

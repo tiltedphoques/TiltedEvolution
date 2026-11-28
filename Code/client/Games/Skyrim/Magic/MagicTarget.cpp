@@ -60,6 +60,9 @@ bool MagicTarget::AddTarget(AddTargetData& arData, bool aApplyHealPerkBonus, boo
 
 bool MagicTarget::AddTargetData::ShouldSync()
 {
+    if (!pEffectItem || !pSpell)
+        return false;
+
     // Constant effect slow time is an ability each client's scripts add and remove on their own player, so a synced
     // copy would stay on the other players for good. Fire and forget slow time (shouts) still syncs.
     if (pEffectItem->IsSlowEffect())
@@ -91,10 +94,12 @@ Actor* MagicTarget::GetTargetAsActor()
 bool TP_MAKE_THISCALL(HookAddTarget, MagicTarget, MagicTarget::AddTargetData& arData)
 {
     Actor* pTargetActor = apThis->GetTargetAsActor();
-    if (!pTargetActor || arData.IsForbiddenEffect(pTargetActor))
+    if (!pTargetActor || !arData.pEffectItem || !arData.pSpell || arData.IsForbiddenEffect(pTargetActor))
         return TiltedPhoques::ThisCall(RealAddTarget, apThis, arData);
 
     ActorExtension* pTargetActorEx = pTargetActor->GetExtension();
+    if (!pTargetActorEx)
+        return TiltedPhoques::ThisCall(RealAddTarget, apThis, arData);
 
     if (arData.pEffectItem->IsWerewolfEffect())
         pTargetActorEx->GraphDescriptorHash = AnimationGraphDescriptor_WerewolfBehavior::m_key;
@@ -108,6 +113,9 @@ bool TP_MAKE_THISCALL(HookAddTarget, MagicTarget, MagicTarget::AddTargetData& ar
     AddTargetEvent addTargetEvent{};
     addTargetEvent.TargetID = pTargetActor->formID;
     addTargetEvent.CasterID = arData.pCaster ? arData.pCaster->formID : 0;
+    if (!arData.pEffectItem->pEffectSetting)
+        return TiltedPhoques::ThisCall(RealAddTarget, apThis, arData);
+
     addTargetEvent.SpellID = arData.pSpell->formID;
     addTargetEvent.EffectID = arData.pEffectItem->pEffectSetting->formID;
     addTargetEvent.Magnitude = arData.fMagnitude;
@@ -122,7 +130,7 @@ bool TP_MAKE_THISCALL(HookAddTarget, MagicTarget, MagicTarget::AddTargetData& ar
             return false;
 
         ActorExtension* pCasterExtension = arData.pCaster->GetExtension();
-        if (!pCasterExtension->IsLocalPlayer())
+        if (!pCasterExtension || !pCasterExtension->IsLocalPlayer())
             return false;
 
         if (arData.pSpell->IsHealingSpell())
@@ -142,7 +150,7 @@ bool TP_MAKE_THISCALL(HookAddTarget, MagicTarget, MagicTarget::AddTargetData& ar
         if (arData.pCaster)
         {
             ActorExtension* pCasterExtension = arData.pCaster->GetExtension();
-            if (pCasterExtension->IsRemotePlayer())
+            if (pCasterExtension && pCasterExtension->IsRemotePlayer())
             {
                 if (!World::Get().GetServerSettings().PvpEnabled)
                     return false;

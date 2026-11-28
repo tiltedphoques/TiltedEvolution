@@ -1,0 +1,245 @@
+diff --git a/Code/client/Services/Generic/DiscoveryService.cpp b/Code/client/Services/Generic/DiscoveryService.cpp
+index cea7919d..88dd7a7e 100644
+--- a/Code/client/Services/Generic/DiscoveryService.cpp
++++ b/Code/client/Services/Generic/DiscoveryService.cpp
+@@ -113,6 +113,11 @@ void DiscoveryService::VisitExteriorCell(bool aForceTrigger) noexcept
+         TESObjectCELL* pCell = pPlayer->GetParentCellEx();
+         if (!pCell)
+             pCell = ModManager::Get()->GetCellFromCoordinates(gameCurrentGrid.X, gameCurrentGrid.Y, pWorldSpace, false);
++        if (!pCell)
++        {
++            spdlog::error("Failed to find exterior cell at ({}, {})", gameCurrentGrid.X, gameCurrentGrid.Y);
++            return;
++        }
+ 
+         if (!m_world.GetModSystem().GetServerModId(pCell->formID, cellChangeEvent.CellId))
+         {
+@@ -189,9 +194,15 @@ void DiscoveryService::DetectGridCellChange(TESWorldSpace* aWorldSpace, bool aNe
+         }
+     }
+ 
+-    TESObjectCELL* pCell = PlayerCharacter::Get()->GetParentCellEx();
++    const auto* pPlayer = PlayerCharacter::Get();
++    TESObjectCELL* pCell = pPlayer ? pPlayer->GetParentCellEx() : nullptr;
+     if (!pCell)
+         pCell = ModManager::Get()->GetCellFromCoordinates(pTES->currentGridX, pTES->currentGridY, aWorldSpace, false);
++    if (!pCell)
++    {
++        spdlog::error("Failed to find player cell at ({}, {})", pTES->currentGridX, pTES->currentGridY);
++        return;
++    }
+ 
+     if (!m_world.GetModSystem().GetServerModId(pCell->formID, changeEvent.PlayerCell))
+     {
+@@ -242,7 +253,8 @@ void DiscoveryService::VisitForms() noexcept
+     }
+ 
+     // Not in actor holder
+-    visitor(PlayerCharacter::Get());
++    if (auto* pPlayer = PlayerCharacter::Get())
++        visitor(pPlayer);
+ 
+     // We dispatch removal events first to prevent needless reallocations
+     for (uint32_t formId : s_previousForms)
+diff --git a/Code/client/Services/Generic/CharacterService.cpp b/Code/client/Services/Generic/CharacterService.cpp
+index 8305d58d..9a099e36 100644
+--- a/Code/client/Services/Generic/CharacterService.cpp
++++ b/Code/client/Services/Generic/CharacterService.cpp
+@@ -1093,6 +1093,11 @@ void CharacterService::OnNotifyNewPackage(const NotifyNewPackage& acMessage) con
+ 
+     const TESForm* pForm = TESForm::GetById(formIdComponent.Id);
+     Actor* pActor = Cast<Actor>(pForm);
++    if (!pActor)
++    {
++        spdlog::warn("Actor for package with remote id {:X} (form {:X}) not found.", acMessage.ActorId, formIdComponent.Id);
++        return;
++    }
+ 
+     const uint32_t cPackageFormId = World::Get().GetModSystem().GetGameId(acMessage.PackageId);
+     const TESForm* pPackageForm = TESForm::GetById(cPackageFormId);
+@@ -1103,6 +1108,11 @@ void CharacterService::OnNotifyNewPackage(const NotifyNewPackage& acMessage) con
+     }
+ 
+     TESPackage* pPackage = Cast<TESPackage>(pPackageForm);
++    if (!pPackage)
++    {
++        spdlog::warn("Package form {:X} is not a TESPackage.", cPackageFormId);
++        return;
++    }
+ 
+     pActor->SetPackage(pPackage);
+ }
+diff --git a/Code/client/Events/InventoryChangeEvent.h b/Code/client/Events/InventoryChangeEvent.h
+index 4862a501..5577a09b 100644
+--- a/Code/client/Events/InventoryChangeEvent.h
++++ b/Code/client/Events/InventoryChangeEvent.h
+@@ -37,4 +37,5 @@ struct InventoryChangeEvent
+     Inventory::Entry Item{};
+     bool Drop = false;
+     bool UpdateClients = true;
++    bool AllowRemoteTransfer = false;
+ };
+diff --git a/Code/client/Games/Skyrim/Actor.cpp b/Code/client/Games/Skyrim/Actor.cpp
+index 59f4f002..28099635 100644
+--- a/Code/client/Games/Skyrim/Actor.cpp
++++ b/Code/client/Games/Skyrim/Actor.cpp
+@@ -62,15 +62,8 @@ namespace
+ {
+ void QueueActorInventoryChange(Actor* apActor, InventoryChangeEvent aEvent, TESObjectREFR* apTransferReference = nullptr)
+ {
+-    auto ownershipToken = Utils::GetLocalOwnershipToken(apActor->formID);
+-    if (!ownershipToken && apTransferReference == PlayerCharacter::Get())
+-        ownershipToken = Utils::GetRemoteOwnershipToken(apActor->formID);
+-
+-    if (!ownershipToken)
+-        return;
+-
+-    aEvent.ServerId = ownershipToken->ServerId;
+-    aEvent.OwnershipEpoch = ownershipToken->OwnershipEpoch;
++    (void)apActor;
++    aEvent.AllowRemoteTransfer = (apTransferReference == PlayerCharacter::Get());
+     World::Get().GetRunner().Trigger(std::move(aEvent));
+ }
+ }
+diff --git a/Code/client/Games/Skyrim/EquipManager.cpp b/Code/client/Games/Skyrim/EquipManager.cpp
+index 0bb7310b..3de0a63a 100644
+--- a/Code/client/Games/Skyrim/EquipManager.cpp
++++ b/Code/client/Games/Skyrim/EquipManager.cpp
+@@ -50,12 +50,7 @@ namespace
+ {
+ void QueueEquipmentChange(Actor* apActor, EquipmentChangeEvent aEvent)
+ {
+-    const auto ownershipToken = Utils::GetLocalOwnershipToken(apActor->formID);
+-    if (!ownershipToken)
+-        return;
+-
+-    aEvent.ServerId = ownershipToken->ServerId;
+-    aEvent.OwnershipEpoch = ownershipToken->OwnershipEpoch;
++    (void)apActor;
+     World::Get().GetRunner().Trigger(std::move(aEvent));
+ }
+ }
+diff --git a/Code/client/Games/Skyrim/PlayerCharacter.cpp b/Code/client/Games/Skyrim/PlayerCharacter.cpp
+index 12b1a3bc..79fbf9f9 100644
+--- a/Code/client/Games/Skyrim/PlayerCharacter.cpp
++++ b/Code/client/Games/Skyrim/PlayerCharacter.cpp
+@@ -181,13 +181,8 @@ char TP_MAKE_THISCALL(HookPickUpObject, PlayerCharacter, TESObjectREFR* apObject
+     bool shouldUpdateClients = apObject->IsTemporary() && !ScopedActivateOverride::IsOverriden();
+ 
+     // The player still needs its server entity and ownership epoch so stale inventory events can be rejected.
+-    if (const auto ownershipToken = Utils::GetLocalOwnershipToken(apThis->formID))
+-    {
+-        InventoryChangeEvent event(apThis->formID, std::move(item), false, shouldUpdateClients);
+-        event.ServerId = ownershipToken->ServerId;
+-        event.OwnershipEpoch = ownershipToken->OwnershipEpoch;
+-        World::Get().GetRunner().Trigger(std::move(event));
+-    }
++    InventoryChangeEvent event(apThis->formID, std::move(item), false, shouldUpdateClients);
++    World::Get().GetRunner().Trigger(std::move(event));
+ 
+     ScopedInventoryOverride _;
+ 
+diff --git a/Code/client/Games/Skyrim/TESObjectREFR.cpp b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+index c6a96bcd..9d3851ef 100644
+--- a/Code/client/Games/Skyrim/TESObjectREFR.cpp
++++ b/Code/client/Games/Skyrim/TESObjectREFR.cpp
+@@ -42,18 +42,8 @@ namespace
+ {
+ void QueueReferenceInventoryChange(TESObjectREFR* apReference, InventoryChangeEvent aEvent, TESObjectREFR* apTransferReference)
+ {
+-    if (const auto* pActor = Cast<Actor>(apReference))
+-    {
+-        auto ownershipToken = Utils::GetLocalOwnershipToken(pActor->formID);
+-        if (!ownershipToken && apTransferReference == PlayerCharacter::Get())
+-            ownershipToken = Utils::GetRemoteOwnershipToken(pActor->formID);
+-
+-        if (!ownershipToken)
+-            return;
+-
+-        aEvent.ServerId = ownershipToken->ServerId;
+-        aEvent.OwnershipEpoch = ownershipToken->OwnershipEpoch;
+-    }
++    if (Cast<Actor>(apReference))
++        aEvent.AllowRemoteTransfer = (apTransferReference == PlayerCharacter::Get());
+ 
+     World::Get().GetRunner().Trigger(std::move(aEvent));
+ }
+diff --git a/Code/client/Services/Generic/InventoryService.cpp b/Code/client/Services/Generic/InventoryService.cpp
+index 87f7cc5d..e17fff4c 100644
+--- a/Code/client/Services/Generic/InventoryService.cpp
++++ b/Code/client/Services/Generic/InventoryService.cpp
+@@ -57,26 +57,28 @@ void InventoryService::OnInventoryChangeEvent(const InventoryChangeEvent& acEven
+         return;
+ 
+     uint32_t serverId = 0;
+-    if (acEvent.OwnershipEpoch != 0)
++    uint32_t ownershipEpoch = 0;
++    if (Cast<Actor>(TESForm::GetById(acEvent.FormId)))
+     {
+-        const auto* pLocalComponent = m_world.try_get<LocalComponent>(*iter);
+-        const auto* pRemoteComponent = m_world.try_get<RemoteComponent>(*iter);
+-        const bool ownershipMatches = (pLocalComponent && pLocalComponent->Id == acEvent.ServerId && pLocalComponent->OwnershipEpoch == acEvent.OwnershipEpoch)
+-            || (pRemoteComponent && pRemoteComponent->Id == acEvent.ServerId && pRemoteComponent->OwnershipEpoch == acEvent.OwnershipEpoch);
+-
+-        if (!ownershipMatches)
++        if (const auto* pLocalComponent = m_world.try_get<LocalComponent>(*iter))
+         {
+-            spdlog::debug("Discarded an inventory change for actor {:X} because ownership changed after it was queued (epoch {})", acEvent.ServerId, acEvent.OwnershipEpoch);
+-            return;
++            serverId = pLocalComponent->Id;
++            ownershipEpoch = pLocalComponent->OwnershipEpoch;
++        }
++        else if (acEvent.AllowRemoteTransfer)
++        {
++            if (const auto* pRemoteComponent = m_world.try_get<RemoteComponent>(*iter))
++            {
++                serverId = pRemoteComponent->Id;
++                ownershipEpoch = pRemoteComponent->OwnershipEpoch;
++            }
+         }
+ 
+-        serverId = acEvent.ServerId;
++        if (ownershipEpoch == 0)
++            return;
+     }
+     else
+     {
+-        if (Cast<Actor>(TESForm::GetById(acEvent.FormId)))
+-            return;
+-
+         const std::optional<uint32_t> serverIdRes = Utils::GetServerId(*iter);
+         if (!serverIdRes)
+         {
+@@ -89,7 +91,7 @@ void InventoryService::OnInventoryChangeEvent(const InventoryChangeEvent& acEven
+ 
+     RequestInventoryChanges request;
+     request.ServerId = serverId;
+-    request.OwnershipEpoch = acEvent.OwnershipEpoch;
++    request.OwnershipEpoch = ownershipEpoch;
+     request.Item = acEvent.Item;
+     request.Drop = acEvent.Drop;
+     request.UpdateClients = acEvent.UpdateClients;
+@@ -112,11 +114,8 @@ void InventoryService::OnEquipmentChangeEvent(const EquipmentChangeEvent& acEven
+         return;
+ 
+     const auto* pLocalComponent = m_world.try_get<LocalComponent>(*iter);
+-    if (acEvent.OwnershipEpoch == 0 || !pLocalComponent || pLocalComponent->Id != acEvent.ServerId || pLocalComponent->OwnershipEpoch != acEvent.OwnershipEpoch)
+-    {
+-        spdlog::debug("Discarded an equipment change for actor {:X} because ownership changed after it was queued (epoch {})", acEvent.ServerId, acEvent.OwnershipEpoch);
++    if (!pLocalComponent || pLocalComponent->OwnershipEpoch == 0)
+         return;
+-    }
+ 
+     Actor* pActor = Cast<Actor>(TESForm::GetById(acEvent.ActorId));
+     if (!pActor)
+@@ -125,8 +124,8 @@ void InventoryService::OnEquipmentChangeEvent(const EquipmentChangeEvent& acEven
+     auto& modSystem = World::Get().GetModSystem();
+ 
+     RequestEquipmentChanges request;
+-    request.ServerId = acEvent.ServerId;
+-    request.OwnershipEpoch = acEvent.OwnershipEpoch;
++    request.ServerId = pLocalComponent->Id;
++    request.OwnershipEpoch = pLocalComponent->OwnershipEpoch;
+ 
+     if (!modSystem.GetServerModId(acEvent.EquipSlotId, request.EquipSlotId))
+         return;
