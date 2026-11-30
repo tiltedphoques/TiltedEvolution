@@ -1,5 +1,8 @@
 #pragma once
 
+#include <deque>
+#include <unordered_set>
+
 struct ServerMessage;
 struct Player
 {
@@ -37,8 +40,28 @@ struct Player
     void SetStringCacheId(uint32_t aStringCacheId) noexcept;
     // TODO(cosideci): update on level up
     void SetLevel(uint16_t aLevel) noexcept;
+    // Negotiated protocol capabilities (ADR-0012). 0 until the handshake completes.
+    void SetCapabilities(uint64_t aCapabilities) noexcept { m_capabilities = aCapabilities; }
+    [[nodiscard]] uint64_t GetCapabilities() const noexcept { return m_capabilities; }
 
     void SetCellComponent(const CellIdComponent& aCellComponent) noexcept;
+
+    // Idempotency window for client operations. Returns false if aOperationId was already seen for this player.
+    // 0 means "no key" and is always accepted. Bounded: the oldest id is forgotten after kOperationWindow entries.
+    [[nodiscard]] bool RegisterOperation(uint64_t aOperationId) noexcept
+    {
+        if (aOperationId == 0)
+            return true;
+        if (!m_recentOperationSet.insert(aOperationId).second)
+            return false;
+        m_recentOperationOrder.push_back(aOperationId);
+        if (m_recentOperationOrder.size() > kOperationWindow)
+        {
+            m_recentOperationSet.erase(m_recentOperationOrder.front());
+            m_recentOperationOrder.pop_front();
+        }
+        return true;
+    }
 
     void Send(const ServerMessage& acServerMessage, TiltedPhoques::EPacketFlags aPacketFlags = TiltedPhoques::kReliable) const;
 
@@ -56,4 +79,8 @@ private:
     CellIdComponent m_cell;
     uint32_t m_stringCacheId{0};
     uint16_t m_level{0};
+    uint64_t m_capabilities{0};
+    static constexpr size_t kOperationWindow = 1024;
+    std::deque<uint64_t> m_recentOperationOrder;
+    std::unordered_set<uint64_t> m_recentOperationSet;
 };

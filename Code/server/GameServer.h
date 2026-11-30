@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
+
 #include <Messages/AuthenticationRequest.h>
 #include <Messages/Message.h>
 #include <World.h>
@@ -107,6 +110,7 @@ private:
     std::function<void(UniquePtr<ClientMessage>&, ConnectionId_t)> m_messageHandlers[kClientOpcodeMax];
 
     bool m_isPasswordProtected{};
+    bool m_lastProtagonistMode{};
 
     Info m_info{};
     UniquePtr<Resources::ResourceCollection> m_pResources;
@@ -117,7 +121,10 @@ private:
 
     UniquePtr<World> m_pWorld;
 
-    bool m_requestStop;
+    std::atomic<bool> m_requestStop;
+    bool m_shutdownNoticeSent{false};
+    std::chrono::steady_clock::time_point m_shutdownDeadline{};
+    static constexpr std::chrono::milliseconds kShutdownGrace{500};
 
     static inline GameServer* s_pInstance = nullptr;
 };

@@ -11,7 +11,13 @@
 namespace
 {
 Console::Setting bEnableMiscQuestSync{"Gameplay:bEnableMiscQuestSync", "(Experimental) Syncs miscellaneous quests when possible", false};
+Console::Setting bProtagonistMode{"Gameplay:bProtagonistMode", "(Experimental) Only the party leader (the protagonist) can progress quests. Quest updates from guest party members are ignored.", false};
 
+}
+
+bool QuestService::IsProtagonistModeEnabled() noexcept
+{
+    return bProtagonistMode;
 }
 
 QuestService::QuestService(World& aWorld, entt::dispatcher& aDispatcher)
@@ -20,11 +26,41 @@ QuestService::QuestService(World& aWorld, entt::dispatcher& aDispatcher)
     m_questUpdateConnection = aDispatcher.sink<PacketEvent<RequestQuestUpdate>>().connect<&QuestService::OnQuestChanges>(this);
 }
 
+uint32_t QuestService::GetQuestInstance(const GameId& aQuestId) const noexcept
+{
+    const auto it = m_questRuns.find({aQuestId.ModId, aQuestId.BaseId});
+    if (it == m_questRuns.end())
+        return 1u;
+    return it->second.Running ? it->second.Instance : it->second.Instance + 1u;
+}
+
 void QuestService::OnQuestChanges(const PacketEvent<RequestQuestUpdate>& acMessage) noexcept
 {
     const auto& message = acMessage.Packet;
 
     auto* pPlayer = acMessage.pPlayer;
+
+    // Protagonist mode: a guest in a party cannot advance the story on their own. The update is dropped before it
+    // touches the quest log or reaches the party; the leader's updates flow as usual. A player outside any party
+    // is unaffected, and the default (off) leaves behaviour unchanged.
+    if (bProtagonistMode && m_world.GetPartyService().IsPlayerInParty(pPlayer) && !m_world.GetPartyService().IsPlayerLeader(pPlayer))
+    {
+        spdlog::info("Protagonist mode: ignored quest update from guest player {}, quest: {:X} status: {} stage: {}", pPlayer->GetId(), message.Id.LogFormat(), message.Status, message.Stage);
+        return;
+    }
+
+    // Quest execution instance: a start while the quest was not running opens a new run; a stop closes it.
+    if (message.Status == RequestQuestUpdate::Started)
+    {
+        auto& run = m_questRuns[{message.Id.ModId, message.Id.BaseId}];
+        if (!run.Running)
+        {
+            ++run.Instance;
+            run.Running = true;
+        }
+    }
+    else if (message.Status == RequestQuestUpdate::Stopped)
+        m_questRuns[{message.Id.ModId, message.Id.BaseId}].Running = false;
 
     auto& questComponent = pPlayer->GetQuestLogComponent();
     auto& entries = questComponent.QuestContent.Entries;

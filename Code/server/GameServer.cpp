@@ -1,5 +1,6 @@
-﻿#include <Components.h>
+#include <Components.h>
 #include <GameServer.h>
+#include <Services/QuestService.h>
 #include <Packet.hpp>
 
 #include <Events/CharacterRemoveEvent.h>
@@ -16,6 +17,8 @@
 #include <Messages/NotifyPlayerJoined.h>
 #include <Messages/NotifyPlayerLeft.h>
 #include <Messages/NotifySettingsChange.h>
+#include <Messages/NotifyServerShutdown.h>
+#include <Protocol.h>
 #include <console/ConsoleRegistry.h>
 #include <resources/ResourceCollection.h>
 
@@ -141,12 +144,14 @@ ServerSettings GetSettings()
     settings.DeathSystemEnabled = bEnableDeathSystem;
     settings.SyncPlayerCalendar = bSyncPlayerCalendar;
     settings.AutoPartyJoin = bAutoPartyJoin;
+    settings.ProtagonistMode = QuestService::IsProtagonistModeEnabled();
     return settings;
 }
 
 GameServer::GameServer(Console::ConsoleRegistry& aConsole) noexcept
     : m_lastFrameTime(std::chrono::high_resolution_clock::now())
     , m_startTime(std::chrono::high_resolution_clock::now())
+    , m_lastProtagonistMode(QuestService::IsProtagonistModeEnabled())
     , m_commands(aConsole)
     , m_requestStop(false)
 {
@@ -545,10 +550,43 @@ void GameServer::OnUpdate()
 
     auto& dispatcher = m_pWorld->GetDispatcher();
 
-    dispatcher.trigger(UpdateEvent{cDeltaSeconds});
+    // During the shutdown grace only the network is drained; gameplay systems no longer run or send.
+    if (!m_requestStop)
+    {
+        // The generic /set command updates the console setting between server ticks.
+        if (QuestService::IsProtagonistModeEnabled() != m_lastProtagonistMode)
+            UpdateSettings();
+        dispatcher.trigger(UpdateEvent{cDeltaSeconds});
+    }
 
     if (m_requestStop)
-        Close();
+    {
+        // Tell capable clients the shutdown is deliberate, then keep running briefly so the packet is flushed
+        // before the sockets close. Without this a client only notices the loss by timeout (about 10 s).
+        const auto cStopNow = std::chrono::steady_clock::now();
+        if (!m_shutdownNoticeSent)
+        {
+            m_shutdownNoticeSent = true;
+            m_shutdownDeadline = cStopNow + kShutdownGrace;
+            NotifyServerShutdown notice;
+            notice.GraceMs = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(kShutdownGrace).count());
+            uint32_t notified = 0;
+            for (Player* pPlayer : m_pWorld->GetPlayerManager())
+            {
+                if (pPlayer->GetCapabilities() & kCapServerShutdownNotice)
+                {
+                    pPlayer->Send(notice);
+                    ++notified;
+                }
+            }
+            spdlog::info("Shutdown notice sent to {} client(s)", notified);
+            if (notified == 0)
+                m_shutdownDeadline = cStopNow;
+        }
+
+        if (cStopNow >= m_shutdownDeadline)
+            Close();
+    }
 }
 
 void GameServer::OnConsume(const void* apData, const uint32_t aSize, const ConnectionId_t aConnectionId)
@@ -772,6 +810,14 @@ void GameServer::HandleAuthenticationRequest(const ConnectionId_t aConnectionId,
     char remoteAddress[48]{};
     info.m_addrRemote.ToString(remoteAddress, 48, false);
 
+    // Shutdown already announced: admitting a client now would accept it and close right after, without notice.
+    if (m_requestStop)
+    {
+        spdlog::info("Connection {:x} '{}' rejected: server is shutting down.", aConnectionId, remoteAddress);
+        Kick(aConnectionId);
+        return;
+    }
+
     // A connection authenticates once. A repeated request used to reach PlayerManager::Create, which returns
     // nullptr for an existing connection, and crashed the server. Reject it before it touches any state
     // (admin sessions, mod registry, players).
@@ -924,6 +970,10 @@ void GameServer::HandleAuthenticationRequest(const ConnectionId_t aConnectionId,
         pPlayer->SetMods(playerMods);
         pPlayer->SetModIds(playerModsIds);
         pPlayer->SetLevel(acRequest->Level);
+        // ADR-0012: the session may use only what both peers support.
+        const uint64_t cNegotiated = acRequest->Capabilities & kProtocolCapabilities;
+        pPlayer->SetCapabilities(cNegotiated);
+        serverResponse.Capabilities = cNegotiated;
 
         // this event is shit, needs to be fixed, i know
         auto [canceled, reason] = m_pWorld->GetScriptService().HandlePlayerJoin(aConnectionId);
@@ -939,6 +989,7 @@ void GameServer::HandleAuthenticationRequest(const ConnectionId_t aConnectionId,
 
         auto modList = PrettyPrintModList(acRequest->UserMods.ModList);
         spdlog::info("New player '{}' [{:x}] connected with {} mods\n\t: {}", pPlayer->GetUsername().c_str(), aConnectionId, acRequest->UserMods.ModList.size(), modList.c_str());
+        spdlog::info("Player [{:x}] protocol {} capabilities {:#x} negotiated {:#x} (0 = legacy client, no negotiation)", aConnectionId, acRequest->ProtocolVersion, acRequest->Capabilities, cNegotiated);
 
         serverResponse.Settings = GetSettings();
 
@@ -985,6 +1036,7 @@ void GameServer::UpdateSettings()
 {
     NotifySettingsChange notify{};
     notify.Settings = GetSettings();
+    m_lastProtagonistMode = notify.Settings.ProtagonistMode;
 
     SendToPlayers(notify);
 }

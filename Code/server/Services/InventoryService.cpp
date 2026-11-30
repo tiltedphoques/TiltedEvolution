@@ -78,6 +78,14 @@ void InventoryService::OnInventoryChanges(const PacketEvent<RequestInventoryChan
         return;
     }
 
+    // Idempotency: a resent or duplicated request (same OperationId from the same player) must not apply twice.
+    // Checked after the authorization above so a rejected request never consumes its id.
+    if (!acMessage.pPlayer->RegisterOperation(message.OperationId))
+    {
+        spdlog::info("Ignored duplicate inventory operation {} from player {:X} for object {:X}", message.OperationId, acMessage.pPlayer->GetId(), message.ServerId);
+        return;
+    }
+
     auto& inventoryComponent = view.get<InventoryComponent>(*it);
     inventoryComponent.Content.AddOrRemoveEntry(message.Item);
 
@@ -154,6 +162,27 @@ void InventoryService::OnWeaponDrawnRequest(const PacketEvent<DrawWeaponRequest>
 
     if (it != std::end(characterView) && characterView.get<OwnerComponent>(*it).GetOwner() == acMessage.pPlayer)
     {
+        // Persistent state: a request from an earlier ownership epoch must not overwrite the state of the current one.
+        // A v3 peer (negotiated kCapOwnershipEpochEvents) MUST send the epoch; omitting it is rejected. A legacy peer is
+        // accepted on the owner check alone (explicit compatibility policy), but an epoch it does send is still validated.
+        const uint32_t currentEpoch = characterView.get<OwnerComponent>(*it).OwnershipEpoch;
+        const bool epochRequired = (acMessage.pPlayer->GetCapabilities() & kCapOwnershipEpochEvents) != 0;
+        if (epochRequired && !message.HasOwnershipEpoch)
+        {
+            spdlog::warn("Rejected weapon drawn update for actor {:x}: missing ownership epoch from a v3 peer", message.Id);
+            return;
+        }
+        if (message.HasOwnershipEpoch && message.OwnershipEpoch == 0)
+        {
+            spdlog::warn("Rejected weapon drawn update for actor {:x}: invalid ownership epoch 0", message.Id);
+            return;
+        }
+        if (message.HasOwnershipEpoch && message.OwnershipEpoch != currentEpoch)
+        {
+            spdlog::debug("Rejected weapon drawn update for actor {:x} at stale epoch {} (current {})", message.Id, message.OwnershipEpoch, currentEpoch);
+            return;
+        }
+
         auto& characterComponent = characterView.get<CharacterComponent>(*it);
         characterComponent.SetWeaponDrawn(message.IsWeaponDrawn);
         spdlog::debug("Updating weapon drawn state {:x}:{}", message.Id, message.IsWeaponDrawn);

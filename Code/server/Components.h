@@ -15,5 +15,7 @@
 #include <Components/PartyComponent.h>
 #include <Components/ActorValuesComponent.h>
 #include <Components/ObjectComponent.h>
+#include <Components/DynamicOriginComponent.h>
+#include <Components/QuestOriginComponent.h>
 
 #undef TP_INTERNAL_COMPONENTS_GUARD

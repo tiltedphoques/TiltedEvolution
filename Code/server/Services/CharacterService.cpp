@@ -41,6 +41,7 @@
 #include <Messages/NotifyActorTeleport.h>
 
 #include <Setting.h>
+#include <QuestEntityRegistry.h>
 namespace
 {
 Console::Setting bEnableXpSync{"Gameplay:bEnableXpSync", "Syncs combat XP within the party", true};
@@ -242,6 +243,141 @@ void CharacterService::OnAssignCharacterRequest(const PacketEvent<AssignCharacte
         }
     }
 
+    // QER pilot: an actor created by a verified quest alias has a canonical identity (quest, alias, instance). Every
+    // client that runs the alias fill creates its own local actor; they all map to the same server entity.
+    if (refId.ModId == std::numeric_limits<uint32_t>::max() && message.QuestId != GameId{})
+    {
+        const auto* pAlias = QuestEntityRegistry::FindPilotAlias(message.QuestId, message.QuestAliasId);
+        if (!pAlias)
+        {
+            spdlog::warn("Ignored unverified quest provenance {:x}:{:x} alias {} from player {:X}", message.QuestId.ModId, message.QuestId.BaseId, message.QuestAliasId, acMessage.pPlayer->GetId());
+        }
+        else
+        {
+            const uint32_t instance = m_world.GetQuestService().GetQuestInstance(message.QuestId);
+            const auto questView = m_world.view<QuestOriginComponent, CharacterComponent, OwnerComponent, CellIdComponent, MovementComponent, InventoryComponent, ActorValuesComponent>();
+            const auto canonical = std::find_if(
+                std::begin(questView), std::end(questView),
+                [&](const auto entity)
+                {
+                    const auto& origin = questView.get<QuestOriginComponent>(entity);
+                    return origin.QuestId == message.QuestId && origin.AliasId == message.QuestAliasId && origin.Instance == instance;
+                });
+
+            if (canonical != std::end(questView))
+            {
+                const entt::entity cEntity = *canonical;
+                auto& origin = questView.get<QuestOriginComponent>(cEntity);
+                auto& character = questView.get<CharacterComponent>(cEntity);
+
+                if (character.IsDead() && !message.CurrentActorData.IsDead)
+                {
+                    // The alias respawned a dead actor: a new creation generation of the same alias, not a replica.
+                    const uint32_t nextGeneration = origin.Generation + 1;
+                    spdlog::debug("Quest alias {} ({}) respawned: entity {:X} is dead, starting generation {}", pAlias->Name, pAlias->AliasId, World::ToInteger(cEntity), nextGeneration);
+                    m_world.remove<QuestOriginComponent>(cEntity);
+                    CreateCharacter(acMessage, nextGeneration);
+                    return;
+                }
+
+                auto& partyService = m_world.GetPartyService();
+                const bool narrativeAuthority = QuestService::IsProtagonistModeEnabled() && partyService.IsPlayerInParty(acMessage.pPlayer) && partyService.IsPlayerLeader(acMessage.pPlayer);
+                const bool sameOwner = questView.get<OwnerComponent>(cEntity).GetOwner() == acMessage.pPlayer;
+
+                spdlog::debug(
+                    "Quest alias {} ({}) instance {} generation {} maps to entity {:X}; registrant {:X} is {}",
+                    pAlias->Name, pAlias->AliasId, instance, origin.Generation, World::ToInteger(cEntity), acMessage.pPlayer->GetId(),
+                    sameOwner ? "the owner" : (narrativeAuthority ? "the narrative authority" : "a replica holder"));
+
+                if (sameOwner || narrativeAuthority)
+                {
+                    // The registrant holds the live reference that drives the story: its description is authoritative.
+                    auto& cell = questView.get<CellIdComponent>(cEntity);
+                    cell.Cell = message.CellId;
+                    if (message.WorldSpaceId != GameId{})
+                    {
+                        cell.WorldSpaceId = message.WorldSpaceId;
+                        cell.CenterCoords = GridCellCoords::CalculateGridCellCoords(message.Position);
+                    }
+                    auto& movement = questView.get<MovementComponent>(cEntity);
+                    movement.Position = message.Position;
+                    movement.Rotation = {message.Rotation.x, 0.f, message.Rotation.y};
+                    character.SetDead(message.CurrentActorData.IsDead);
+                    character.SetWeaponDrawn(message.CurrentActorData.IsWeaponDrawn);
+                    questView.get<InventoryComponent>(cEntity).Content = message.CurrentActorData.InitialInventory;
+                    questView.get<ActorValuesComponent>(cEntity).CurrentActorValues = message.CurrentActorData.InitialActorValues;
+                    if (!sameOwner)
+                        TransferOwnership(acMessage.pPlayer, cEntity, OwnershipTransferReason::Reclaim);
+                }
+
+                AssignCharacterResponse response{};
+                response.Cookie = message.Cookie;
+                response.Owner = sameOwner || narrativeAuthority;
+                PopulateAssignmentResponse(cEntity, response);
+                acMessage.pPlayer->Send(response);
+                return;
+            }
+        }
+    }
+
+    // Script-created (temporary) actors have no stable FormId. The registering client re-registers the same
+    // local reference (same local ref id, same NPC base) when its script or cell load recreates it. Creating a
+    // second entity left the previous one alive as an orphaned replica on other clients (duplicated guards).
+    // A registration with verified quest provenance is governed by the QER above: a new quest instance or generation must
+    // never be folded into the previous run's entity by this creator-based rule.
+    const bool hasVerifiedQuestOrigin = message.QuestId != GameId{} && QuestEntityRegistry::FindPilotAlias(message.QuestId, message.QuestAliasId);
+    if (refId.ModId == std::numeric_limits<uint32_t>::max() && message.FormId != GameId{} && !hasVerifiedQuestOrigin)
+    {
+        const uint32_t creatorId = acMessage.pPlayer->GetId();
+        const auto dynamicView = m_world.view<DynamicOriginComponent, CharacterComponent, OwnerComponent, CellIdComponent, MovementComponent, InventoryComponent, ActorValuesComponent>();
+        const auto existing = std::find_if(
+            std::begin(dynamicView), std::end(dynamicView),
+            [&](const auto entity)
+            {
+                const auto& origin = dynamicView.get<DynamicOriginComponent>(entity);
+                const auto& character = dynamicView.get<CharacterComponent>(entity);
+                return origin.CreatorPlayerId == creatorId && origin.LocalRefId == refId.BaseId && character.BaseId.Id == message.FormId && !character.IsPlayer() && !character.IsPlayerSummon();
+            });
+
+        if (existing != std::end(dynamicView))
+        {
+            const entt::entity cEntity = *existing;
+            spdlog::debug("Adopted dynamic actor {:X} for player {:X} (local ref {:X})", World::ToInteger(cEntity), creatorId, refId.BaseId);
+
+            // The registering client holds the live reference, so its description replaces the stale one.
+            auto& cell = dynamicView.get<CellIdComponent>(cEntity);
+            cell.Cell = message.CellId;
+            if (message.WorldSpaceId != GameId{})
+            {
+                cell.WorldSpaceId = message.WorldSpaceId;
+                cell.CenterCoords = GridCellCoords::CalculateGridCellCoords(message.Position);
+            }
+
+            auto& movement = dynamicView.get<MovementComponent>(cEntity);
+            movement.Position = message.Position;
+            movement.Rotation = {message.Rotation.x, 0.f, message.Rotation.y};
+
+            auto& character = dynamicView.get<CharacterComponent>(cEntity);
+            character.SetDead(message.CurrentActorData.IsDead);
+            character.SetWeaponDrawn(message.CurrentActorData.IsWeaponDrawn);
+            if (message.LeveledNpcPickId != GameId{})
+                character.LeveledNpcPickId = FormIdComponent(message.LeveledNpcPickId);
+
+            dynamicView.get<InventoryComponent>(cEntity).Content = message.CurrentActorData.InitialInventory;
+            dynamicView.get<ActorValuesComponent>(cEntity).CurrentActorValues = message.CurrentActorData.InitialActorValues;
+
+            // Hand the actor back to the client that holds the live reference; other clients receive the transfer.
+            TransferOwnership(acMessage.pPlayer, cEntity, OwnershipTransferReason::Reclaim);
+
+            AssignCharacterResponse response{};
+            response.Cookie = message.Cookie;
+            response.Owner = true;
+            PopulateAssignmentResponse(cEntity, response);
+            acMessage.pPlayer->Send(response);
+            return;
+        }
+    }
+
     // This entity has no owner create it
     CreateCharacter(acMessage);
 }
@@ -432,8 +568,40 @@ void CharacterService::OnActionEventsRequest(const PacketEvent<RequestActionEven
         auto itor = view.find(entity);
         if (itor == std::end(view))
         {
-            spdlog::debug("{:x} requested actions of {:x} but does not exist", acMessage.pPlayer->GetConnectionId(), World::ToInteger(entity));
+            // Distinguish an unknown entity from a stale sender: an in-flight request from the previous owner
+            // arrives after the handoff (STAB-4, 21:01:25 actor 3706E) and its actions are dropped here.
+            const auto* pCurrentOwner = m_world.valid(entity) ? m_world.try_get<OwnerComponent>(entity) : nullptr;
+            if (pCurrentOwner)
+            {
+                spdlog::debug(
+                    "{:x} sent {} action(s) for {:x} but is no longer its owner (current owner {:X}, epoch {}); actions dropped",
+                    acMessage.pPlayer->GetConnectionId(), actions.size(), World::ToInteger(entity),
+                    pCurrentOwner->GetOwner() ? pCurrentOwner->GetOwner()->GetId() : 0, pCurrentOwner->OwnershipEpoch);
+            }
+            else
+                spdlog::debug("{:x} requested actions of {:x} but does not exist", acMessage.pPlayer->GetConnectionId(), World::ToInteger(entity));
             continue;
+        }
+
+        // Transient animation events of an earlier ownership epoch are dropped; persistent equipment, inventory and
+        // weapon-drawn state travel in their own epoch-validated messages and are not affected.
+        // A v3 peer MUST send an epoch for every actor; omission is rejected. A legacy peer is accepted on the owner check.
+        const bool epochRequired = (acMessage.pPlayer->GetCapabilities() & kCapOwnershipEpochEvents) != 0;
+        const auto epochIt = message.OwnershipEpochs.find(id);
+        const bool hasEpoch = message.HasOwnershipEpochs && epochIt != message.OwnershipEpochs.end();
+        if (epochRequired && !hasEpoch)
+        {
+            spdlog::warn("{:x} sent {} action(s) for {:x} without an ownership epoch (v3 peer); dropped", acMessage.pPlayer->GetConnectionId(), actions.size(), World::ToInteger(entity));
+            continue;
+        }
+        if (hasEpoch)
+        {
+            const uint32_t currentEpoch = m_world.get<OwnerComponent>(entity).OwnershipEpoch;
+            if (epochIt->second == 0 || epochIt->second != currentEpoch)
+            {
+                spdlog::debug("{:x} sent {} action(s) for {:x} at stale epoch {} (current {}); dropped", acMessage.pPlayer->GetConnectionId(), actions.size(), World::ToInteger(entity), epochIt->second, currentEpoch);
+                continue;
+            }
         }
 
         NotifyActionEvents notify;
@@ -632,7 +800,7 @@ void CharacterService::OnSubtitleRequest(const PacketEvent<SubtitleRequest>& acM
         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
 }
 
-void CharacterService::CreateCharacter(const PacketEvent<AssignCharacterRequest>& acMessage) const noexcept
+void CharacterService::CreateCharacter(const PacketEvent<AssignCharacterRequest>& acMessage, const uint32_t aQuestGeneration) const noexcept
 {
     auto& message = acMessage.Packet;
 
@@ -677,6 +845,16 @@ void CharacterService::CreateCharacter(const PacketEvent<AssignCharacterRequest>
     characterComponent.ChangeFlags = message.ChangeFlags;
     characterComponent.SaveBuffer = std::move(message.AppearanceBuffer);
     characterComponent.BaseId = FormIdComponent(message.FormId);
+    if (isTemporary && !isPlayer)
+    {
+        m_world.emplace<DynamicOriginComponent>(cEntity, acMessage.pPlayer->GetId(), gameId.BaseId);
+
+        if (message.QuestId != GameId{} && QuestEntityRegistry::FindPilotAlias(message.QuestId, message.QuestAliasId))
+        {
+            m_world.emplace<QuestOriginComponent>(cEntity, message.QuestId, message.QuestAliasId, m_world.GetQuestService().GetQuestInstance(message.QuestId), aQuestGeneration);
+            spdlog::debug("Entity {:X} is canonical for quest {:x}:{:x} alias {} (generation {})", World::ToInteger(cEntity), message.QuestId.ModId, message.QuestId.BaseId, message.QuestAliasId, aQuestGeneration);
+        }
+    }
     // Client-authoritative like BaseId; worst case a forged id changes which NPC identity renders.
     if (message.LeveledNpcPickId != GameId{})
         characterComponent.LeveledNpcPickId = FormIdComponent(message.LeveledNpcPickId);
@@ -790,6 +968,8 @@ const char* CharacterService::GetOwnershipTransferReasonName(const OwnershipTran
         return "owner relinquished control";
     case OwnershipTransferReason::OwnerUnavailable:
         return "owner became unavailable";
+    case OwnershipTransferReason::Reclaim:
+        return "dynamic actor reclaimed by its creator";
     }
 
     return "unknown reason";
