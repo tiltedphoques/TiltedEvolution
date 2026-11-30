@@ -680,6 +680,29 @@ int32_t Actor::GetGoldAmount() const noexcept
     return TiltedPhoques::ThisCall(s_getGoldAmount, this);
 }
 
+namespace
+{
+// Diagnostic only: logs the weapons of an inventory so a duplicated-weapon report (e.g. two axes on a
+// foe that used one) can be matched to the exact sync step that produced it.
+void LogWeaponEntries(const char* apTag, const uint32_t aActorId, const Inventory& acInventory) noexcept
+{
+    auto& modSystem = World::Get().GetModSystem();
+    int32_t weaponCount = 0;
+    int32_t weaponStacks = 0;
+    for (const auto& entry : acInventory.Entries)
+    {
+        const auto* pForm = TESForm::GetById(modSystem.GetGameId(entry.BaseId));
+        if (!pForm || pForm->formType != FormType::Weapon)
+            continue;
+
+        ++weaponStacks;
+        weaponCount += entry.Count;
+        spdlog::info("[WeaponLog] {} actor {:X}: weapon {:X} count {} worn {}/{}", apTag, aActorId, pForm->formID, entry.Count, entry.ExtraWorn, entry.ExtraWornLeft);
+    }
+    spdlog::info("[WeaponLog] {} actor {:X}: {} weapon stack(s), {} weapon(s) total", apTag, aActorId, weaponStacks, weaponCount);
+}
+} // namespace
+
 void Actor::SetActorInventory(const Inventory& acInventory) noexcept
 {
     spdlog::info("Setting inventory for actor {:X}", formID);
@@ -696,6 +719,9 @@ void Actor::SetActorInventory(const Inventory& acInventory) noexcept
         SetInventory(acInventory);
 
     SetMagicEquipment(acInventory.CurrentMagicEquipment);
+
+    LogWeaponEntries("set-incoming", formID, acInventory);
+    LogWeaponEntries("set-actual", formID, GetActorInventory());
 }
 
 void Actor::SetMagicEquipment(const MagicEquipment& acEquipment) noexcept
@@ -857,6 +883,8 @@ void Actor::Kill() noexcept
     ActorExtension* pExtension = GetExtension();
     if (pExtension->IsPlayer())
         return;
+
+    LogWeaponEntries("kill-to-match", formID, GetActorInventory());
 
     // TODO: these args are kind of bogus of course
     KillImpl(nullptr, 100.f, true, true);

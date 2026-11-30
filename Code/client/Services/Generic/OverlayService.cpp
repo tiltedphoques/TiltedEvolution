@@ -15,6 +15,7 @@
 #include <Services/TransportService.h>
 
 #include <Messages/NotifyChatMessageBroadcast.h>
+#include <Messages/NotifyServerShutdown.h>
 #include <Messages/NotifyPlayerList.h>
 #include <Messages/NotifyPlayerLeft.h>
 #include <Messages/NotifyPlayerJoined.h>
@@ -116,6 +117,7 @@ OverlayService::OverlayService(World& aWorld, TransportService& transport, entt:
     m_disconnectedConnection = aDispatcher.sink<DisconnectedEvent>().connect<&OverlayService::OnDisconnectedEvent>(this);
     m_connectionErrorConnection = aDispatcher.sink<ConnectionErrorEvent>().connect<&OverlayService::OnConnectionError>(this);
     m_chatMessageConnection = aDispatcher.sink<NotifyChatMessageBroadcast>().connect<&OverlayService::OnChatMessageReceived>(this);
+    m_serverShutdownConnection = aDispatcher.sink<NotifyServerShutdown>().connect<&OverlayService::OnServerShutdown>(this);
     m_playerJoinedConnection = aDispatcher.sink<NotifyPlayerJoined>().connect<&OverlayService::OnPlayerJoined>(this);
     m_playerLeftConnection = aDispatcher.sink<NotifyPlayerLeft>().connect<&OverlayService::OnPlayerLeft>(this);
     m_playerDialogueConnection = aDispatcher.sink<NotifyPlayerDialogue>().connect<&OverlayService::OnPlayerDialogue>(this);
@@ -338,6 +340,21 @@ void OverlayService::OnChatMessageReceived(const NotifyChatMessageBroadcast& acM
     pArguments->SetInt(0, (int)acMessage.MessageType);
     pArguments->SetString(1, acMessage.ChatMessage.c_str());
     pArguments->SetString(2, acMessage.PlayerName.c_str());
+
+    m_pOverlay->ExecuteAsync("message", pArguments);
+}
+
+void OverlayService::OnServerShutdown(const NotifyServerShutdown& acMessage) noexcept
+{
+    spdlog::warn("Server announced shutdown (grace {} ms)", acMessage.GraceMs);
+
+    if (!m_pOverlay)
+        return;
+
+    auto pArguments = CefListValue::Create();
+    pArguments->SetInt(0, static_cast<int>(kSystemMessage));
+    pArguments->SetString(1, "The server is shutting down.");
+    pArguments->SetString(2, "");
 
     m_pOverlay->ExecuteAsync("message", pArguments);
 }

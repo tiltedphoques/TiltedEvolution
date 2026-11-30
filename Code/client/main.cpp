@@ -2,6 +2,8 @@
 #include <TiltedOnlineApp.h>
 #include <TiltedOnlinePCH.h>
 #include <ScriptExtender.h>
+#include <EngineBridge/EquipmentDispatch.h>
+#include <EngineBridge/EquipmentPreflight.h>
 
 #include <Commctrl.h>
 #include <Windows.h>
@@ -63,21 +65,69 @@ static void ShowIncompatibleVersionError(const char* apDetectedGameVersion, cons
 
 void RunTiltedInit(const std::filesystem::path& acGamePath, const String& aExeVersion)
 {
-    if (!VersionDb::Get().Load(acGamePath, aExeVersion))
-    {
-        ShowAddressLibraryError(acGamePath.c_str());
-    }
-
     auto [steamVer, gogVer] = kSupportedGameVersions;
     if (aExeVersion != steamVer && aExeVersion != gogVer)
     {
         ShowIncompatibleVersionError(aExeVersion.c_str(), acGamePath.c_str());
     }
 
+    if (!VersionDb::Get().Load(acGamePath, aExeVersion))
+    {
+        ShowAddressLibraryError(acGamePath.c_str());
+    }
+
+    EngineBridge::EquipmentDispatch::Configure();
+    if (EngineBridge::EquipmentDispatch::IsEnabled() && aExeVersion == "1.7.104.0")
+    {
+        const auto& versionDb = VersionDb::Get();
+        const uint32_t invalidId = EngineBridge::EquipmentPreflight::FirstMismatch(
+            [&versionDb](uint32_t aId) { return versionDb.FindAddressById(aId); });
+        if (invalidId != 0)
+        {
+            // The file logger does not exist yet, so leave a standalone record next to the launcher's logs.
+            std::error_code ec;
+            const auto logDir = TiltedPhoques::GetPath() / "logs";
+            std::filesystem::create_directories(logDir, ec);
+            if (FILE* file = _wfopen((logDir / L"enginebridge_preflight.log").c_str(), L"a"))
+            {
+                fprintf(file, "EngineBridge equipment preflight FAILED: Address Library ID %u did not match the audited signature; client hooks not installed\n", invalidId);
+                fclose(file);
+            }
+            const auto detail = fmt::format(L"Address Library ID {} could not be verified against Skyrim SE 1.7.104.0.", invalidId);
+            Base::TaskDialog dia(g_SharedWindowIcon, L"Error", L"EngineBridge equipment preflight failed", detail.c_str(), L"");
+            dia.Show();
+            exit(4);
+        }
+    }
+
     g_appInstance = std::make_unique<TiltedOnlineApp>();
+
+    if (EngineBridge::EquipmentDispatch::IsEnabled() && aExeVersion == "1.7.104.0")
+    {
+        spdlog::info("EngineBridge equipment preflight passed: {} signatures verified, installing client hooks",
+                     EngineBridge::EquipmentPreflight::kSignatures.size());
+    }
 
     TiltedOnlineApp::InstallHooks2();
     TP_HOOK_COMMIT;
+
+    if (EngineBridge::EquipmentDispatch::IsEnabled() && aExeVersion == "1.7.104.0")
+    {
+        // The hook manager does not report per-hook failures; refuse to run the pilot on a partially attached set.
+        const auto& versionDb = VersionDb::Get();
+        const uint32_t unattachedId = EngineBridge::EquipmentPreflight::FirstUnattached(
+            [&versionDb](uint32_t aId) { return versionDb.FindAddressById(aId); });
+        if (unattachedId != 0)
+        {
+            spdlog::critical("EngineBridge equipment attach verification failed: Address Library ID {} is not patched; aborting instead of running a partial hook set", unattachedId);
+            spdlog::default_logger()->flush();
+            const auto detail = fmt::format(L"Address Library ID {} was not attached.", unattachedId);
+            Base::TaskDialog dia(g_SharedWindowIcon, L"Error", L"EngineBridge equipment hook attach failed", detail.c_str(), L"");
+            dia.Show();
+            exit(4);
+        }
+        spdlog::info("EngineBridge equipment attach verified: {} hooks patched", EngineBridge::EquipmentPreflight::kSignatures.size());
+    }
 
     LoadScriptExtender();
 }

@@ -39,6 +39,7 @@
 
 #include <Structs/ActionEvent.h>
 #include <Messages/AssignCharacterRequest.h>
+#include <QuestEntityRegistry.h>
 #include <Messages/AssignCharacterResponse.h>
 #include <Messages/ServerReferencesMoveRequest.h>
 #include <Messages/ClientReferencesMoveRequest.h>
@@ -154,6 +155,14 @@ void CharacterService::ReconcileActorData(
 
     if (!apActor)
         return;
+
+    // STAB-029/030/031 instrumentation: the actor state seen at every reconciliation (spawn, ownership transfer),
+    // so a seated/lying/unequipped actor can be matched to the exact step. No engine call beyond existing wrappers.
+    spdlog::info(
+        "[ActorState] {:X} epoch {} owner {} dead {} (server {}) weaponDrawn {} (server {}) has3D {} cell {:X} reconciliation {} waitingFor3D {} serverInventory {} entries",
+        apActor->formID, aOwnershipEpoch, aIsLocalOwner, apActor->IsDead(), acActorData.IsDead, apActor->actorState.IsWeaponDrawn(), acActorData.IsWeaponDrawn,
+        apActor->GetNiNode() != nullptr, apActor->parentCell ? apActor->parentCell->formID : 0u, static_cast<int>(apActor->GetExtension()->Reconciliation),
+        m_world.try_get<WaitingFor3D>(aEntity) != nullptr, acActorData.InitialInventory.Entries.size());
 
     apActor->SetActorValues(acActorData.InitialActorValues);
 
@@ -1427,6 +1436,26 @@ void CharacterService::RequestServerAssignment(const entt::entity aEntity) const
     const auto isPlayer = (formIdComponent.Id == 0x14);
     const auto isTemporary = pActor->formID >= 0xFF000000;
 
+    // QER pilot: tell the server which verified quest alias created this local actor, so that every client's copy of
+    // the same alias maps to one canonical entity. TESQuest::GetAliasedRef is the engine's own alias resolution (already
+    // used for scenes); the alias table is limited to the verified MQ104 actor aliases. Nothing is bound or deleted here.
+    if (isTemporary && !isPlayer)
+    {
+        for (const auto& alias : QuestEntityRegistry::kPilotAliases)
+        {
+            auto* pQuest = Cast<TESQuest>(TESForm::GetById(alias.QuestFormId));
+            if (!pQuest || pQuest->GetAliasedRef(alias.AliasId) != pActor)
+                continue;
+
+            if (m_world.GetModSystem().GetServerModId(alias.QuestFormId, message.QuestId))
+            {
+                message.QuestAliasId = alias.AliasId;
+                spdlog::info("[QER] local actor {:X} is quest alias {} ({}) of quest {:X}", pActor->formID, alias.Name, alias.AliasId, alias.QuestFormId);
+            }
+            break;
+        }
+    }
+
     if (isPlayer)
     {
         pNpc->MarkChanged(0x2000800);
@@ -2007,7 +2036,18 @@ void CharacterService::RunRemoteUpdates() noexcept
 
     for (auto entity : readyEntities)
     {
+        Vector<NotifyEquipmentChanges> deferredEquipment;
+        if (auto* pWaiting = m_world.try_get<WaitingFor3D>(entity))
+            deferredEquipment = std::move(pWaiting->DeferredEquipment);
+
         m_world.remove<WaitingFor3D>(entity);
+
+        // Equipment received while the 3D was loading is replayed on top of the applied snapshot, in arrival order.
+        for (const auto& equipment : deferredEquipment)
+        {
+            spdlog::info("[Deferred] replaying equipment change for actor {:X} (epoch {})", equipment.ServerId, equipment.OwnershipEpoch);
+            m_dispatcher.trigger(equipment);
+        }
 
         // Reprocess the remote actor now that an ownership grant can be accepted without immediately declining it.
         ProcessNewEntity(entity);

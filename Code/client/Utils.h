@@ -38,6 +38,16 @@ std::optional<entt::entity> FindEntityByServerId(uint32_t aServerId) noexcept;
 std::optional<ActorOwnershipToken> GetLocalOwnershipToken(uint32_t aFormId) noexcept;
 std::optional<ActorOwnershipToken> GetRemoteOwnershipToken(uint32_t aFormId) noexcept;
 
+enum class UpdateThreadCheckSite : uint8_t
+{
+    Equipment,
+    ActorInventory
+};
+
+// STAB-010 diagnostics: report observed context before a hook looks up an ECS ownership token.
+void NoteUpdateThread() noexcept;
+void ReportUpdateThreadCheck(UpdateThreadCheckSite aSite) noexcept;
+
 template <class T> T* GetByServerId(const uint32_t acServerId) noexcept
 {
     if (const auto entity = FindEntityByServerId(acServerId))

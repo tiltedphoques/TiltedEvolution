@@ -93,6 +93,7 @@ void InventoryService::OnInventoryChangeEvent(const InventoryChangeEvent& acEven
     request.Item = acEvent.Item;
     request.Drop = acEvent.Drop;
     request.UpdateClients = acEvent.UpdateClients;
+    request.OperationId = m_nextOperationId++;
 
     m_transport.Send(request);
 
@@ -150,6 +151,7 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
     if (acMessage.OwnershipEpoch != 0)
     {
         Actor* pActor = nullptr;
+        entt::entity actorEntity = entt::null;
 
         auto remoteView = m_world.view<RemoteComponent, FormIdComponent>(entt::exclude<LocalComponent>);
         const auto remoteIt = std::find_if(remoteView.begin(), remoteView.end(), [remoteView, &acMessage](const entt::entity aEntity)
@@ -159,7 +161,10 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
         });
 
         if (remoteIt != remoteView.end())
+        {
+            actorEntity = *remoteIt;
             pActor = Cast<Actor>(TESForm::GetById(remoteView.get<FormIdComponent>(*remoteIt).Id));
+        }
         else
         {
             auto localView = m_world.view<LocalComponent, FormIdComponent>();
@@ -170,13 +175,28 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
             });
 
             if (localIt != localView.end())
+            {
+                actorEntity = *localIt;
                 pActor = Cast<Actor>(TESForm::GetById(localView.get<FormIdComponent>(*localIt).Id));
+            }
         }
 
         if (!pActor)
         {
             spdlog::debug("Discarded an inventory update for actor {:X} because epoch {} is no longer current", acMessage.ServerId, acMessage.OwnershipEpoch);
             return;
+        }
+
+        // The 3D is not ready: SetActorInventory will replace the inventory with the spawn snapshot, which would
+        // wipe this change. Fold it into the snapshot instead of touching the actor (idempotent per message).
+        if (actorEntity != entt::null)
+        {
+            if (auto* pWaiting = m_world.try_get<WaitingFor3D>(actorEntity))
+            {
+                pWaiting->SpawnRequest.InventoryContent.AddOrRemoveEntry(acMessage.Item);
+                spdlog::info("[Deferred] inventory change for actor {:X} folded into the pending spawn snapshot (epoch {})", acMessage.ServerId, acMessage.OwnershipEpoch);
+                return;
+            }
         }
 
         ScopedInventoryOverride _;
@@ -213,6 +233,22 @@ void InventoryService::OnNotifyEquipmentChanges(const NotifyEquipmentChanges& ac
     if (it == view.end())
     {
         spdlog::debug("Discarded an equipment update for actor {:X} because epoch {} is no longer current", acMessage.ServerId, acMessage.OwnershipEpoch);
+        return;
+    }
+
+    if (auto* pWaiting = m_world.try_get<WaitingFor3D>(*it))
+    {
+        // Equipping before the 3D exists is lost when the spawn snapshot is applied; replay it afterwards.
+        // Bounded: a stuck 3D load must not grow the queue forever. The oldest change is dropped first; the snapshot the
+        // server holds stays authoritative and is re-applied on the next reconciliation.
+        constexpr size_t cMaxDeferredEquipment = 64;
+        if (pWaiting->DeferredEquipment.size() >= cMaxDeferredEquipment)
+        {
+            spdlog::warn("[Deferred] equipment queue for actor {:X} is full ({}), dropping the oldest change", acMessage.ServerId, cMaxDeferredEquipment);
+            pWaiting->DeferredEquipment.erase(pWaiting->DeferredEquipment.begin());
+        }
+        pWaiting->DeferredEquipment.push_back(acMessage);
+        spdlog::info("[Deferred] equipment change for actor {:X} queued until its 3D is ready (epoch {}, queued {})", acMessage.ServerId, acMessage.OwnershipEpoch, pWaiting->DeferredEquipment.size());
         return;
     }
 
@@ -325,6 +361,7 @@ void InventoryService::RunWeaponStateUpdates() noexcept
             DrawWeaponRequest request;
             request.Id = localComponent.Id;
             request.IsWeaponDrawn = isWeaponDrawn;
+            request.OwnershipEpoch = localComponent.OwnershipEpoch;
 
             m_transport.Send(request);
         }

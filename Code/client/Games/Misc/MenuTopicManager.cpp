@@ -25,22 +25,29 @@ bool MenuTopicManager::IsPlayerDialogueSpeaker(const TESObjectREFR* apSpeaker) n
 
 bool TP_MAKE_THISCALL(HookPlayDialogueOption, MenuTopicManager, int32_t aIndex)
 {
-    if (apThis->pOptions)
+    if (apThis->pOptions && aIndex >= 0)
     {
-        int i = 0;
-        const char* pText = nullptr;
-        for (auto option : *apThis->pOptions)
-        {
-            if (i == aIndex)
-            {
-                pText = option->text;
-                break;
-            }
-            i++;
-        }
+        const auto* pEntry = &apThis->pOptions->entry;
+#ifndef TP_SKYRIM_1_6_1170
+        // 1.7.104 PlayDialogueOption skips the head before indexing in this mode.
+        if (apThis->skipFirstOption)
+            pEntry = pEntry->next;
+#endif
+        for (int32_t i = 0; pEntry && i < aIndex; ++i)
+            pEntry = pEntry->next;
 
-        if (pText != nullptr)
-            World::Get().GetRunner().Trigger(PlayerDialogueEvent(pText));
+        if (pEntry && pEntry->data && pEntry->data->text)
+        {
+            const auto* pOption = pEntry->data;
+            PlayerDialogueEvent event(pOption->text, aIndex, apThis->speaker.handle.iBits);
+#ifndef TP_SKYRIM_1_6_1170
+            if (pOption->pTopic && Cast<TESTopic>(pOption->pTopic))
+                event.TopicId = pOption->pTopic->formID;
+            if (pOption->pTopicInfo && Cast<TESTopicInfo>(pOption->pTopicInfo))
+                event.TopicInfoId = pOption->pTopicInfo->formID;
+#endif
+            World::Get().GetRunner().Trigger(std::move(event));
+        }
     }
 
     return TiltedPhoques::ThisCall(RealPlayDialogueOption, apThis, aIndex);

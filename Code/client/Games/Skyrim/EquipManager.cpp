@@ -5,6 +5,7 @@
 #include <Games/Overrides.h>
 
 #include <Events/EquipmentChangeEvent.h>
+#include <EngineBridge/EquipmentDispatch.h>
 
 #include <World.h>
 
@@ -50,13 +51,22 @@ namespace
 {
 void QueueEquipmentChange(Actor* apActor, EquipmentChangeEvent aEvent)
 {
+    auto& world = World::Get();
+    if (auto* pDispatch = world.GetEquipmentDispatch())
+    {
+        aEvent.ActorId = apActor->formID;
+        pDispatch->Enqueue(std::move(aEvent));
+        return;
+    }
+
+    Utils::ReportUpdateThreadCheck(Utils::UpdateThreadCheckSite::Equipment);
     const auto ownershipToken = Utils::GetLocalOwnershipToken(apActor->formID);
     if (!ownershipToken)
         return;
 
     aEvent.ServerId = ownershipToken->ServerId;
     aEvent.OwnershipEpoch = ownershipToken->OwnershipEpoch;
-    World::Get().GetRunner().Trigger(std::move(aEvent));
+    world.GetRunner().Trigger(std::move(aEvent));
 }
 }
 
@@ -155,6 +165,34 @@ void EquipManager::UnequipAll(Actor* apActor)
     TiltedPhoques::ThisCall(s_unequipAll, this, apActor);
 }
 
+namespace
+{
+// EVB-ENG-02: observation only. Records which native path reached a remote actor's equip/unequip hook, so the equip that
+// precedes inventory removals can be attributed from evidence. Frames are RVAs in the main executable ("x:" = elsewhere).
+void LogRemoteEquipStack(const char* aOperation, uint32_t aActorId, uint32_t aItemId)
+{
+    if (!spdlog::should_log(spdlog::level::debug))
+        return;
+
+    void* frames[16]{};
+    const USHORT count = CaptureStackBackTrace(1, 16, frames, nullptr);
+    const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    std::string trace;
+    for (USHORT i = 0; i < count; ++i)
+    {
+        HMODULE module = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(frames[i]), &module);
+        const auto address = reinterpret_cast<uintptr_t>(frames[i]);
+        trace += reinterpret_cast<uintptr_t>(module) == base ? fmt::format(" {:X}", address - base)
+                                                             : fmt::format(" x:{:X}", address);
+    }
+    spdlog::debug("equip_stack op={} actor={:X} item={:X} thread={} equipOverride={} inventoryOverride={} frames={}", aOperation,
+                  aActorId, aItemId, GetCurrentThreadId(), ScopedEquipOverride::IsOverriden(),
+                  ScopedInventoryOverride::IsOverriden(), trace);
+}
+}
+
 void* TP_MAKE_THISCALL(EquipHook, EquipManager, Actor* apActor, TESForm* apItem, EquipData* apData)
 {
     if (!apActor)
@@ -164,7 +202,10 @@ void* TP_MAKE_THISCALL(EquipHook, EquipManager, Actor* apActor, TESForm* apItem,
     if (pExtension && pExtension->IsRemote())
     {
         if (apItem)
+        {
             spdlog::debug("Actor[{:X}]::Equip(), item form id: {:X}", apActor->formID, apItem->formID);
+            LogRemoteEquipStack("equip", apActor->formID, apItem->formID);
+        }
         if (!ScopedEquipOverride::IsOverriden())
             return nullptr;
     }
@@ -181,6 +222,7 @@ void* TP_MAKE_THISCALL(EquipHook, EquipManager, Actor* apActor, TESForm* apItem,
         evt.EquipSlotId = apData->pSlot ? apData->pSlot->formID : 0;
         evt.IsAmmo = apItem->formType == FormType::Ammo;
 
+        LogRemoteEquipStack("equip_local", apActor->formID, apItem->formID);
         QueueEquipmentChange(apActor, std::move(evt));
     }
 
@@ -198,7 +240,10 @@ void* TP_MAKE_THISCALL(UnEquipHook, EquipManager, Actor* apActor, TESForm* apIte
     if (pExtension && pExtension->IsRemote())
     {
         if (apItem)
+        {
             spdlog::debug("Actor[{:X}]::Unequip(), item form id: {:X}, IsOverridden, equip: {}, inventory: {}", apActor->formID, apItem->formID, ScopedEquipOverride::IsOverriden(), ScopedInventoryOverride::IsOverriden());
+            LogRemoteEquipStack("unequip", apActor->formID, apItem->formID);
+        }
         // The ScopedInventoryOverride check is here to allow the item to be unequipped if it is removed
         // Without this check, the game will not accept null as a return, and it'll keep trying to unequip infinitely
         if (!ScopedEquipOverride::IsOverriden() && !ScopedInventoryOverride::IsOverriden())
@@ -215,6 +260,7 @@ void* TP_MAKE_THISCALL(UnEquipHook, EquipManager, Actor* apActor, TESForm* apIte
         evt.Unequip = true;
         evt.IsAmmo = apItem->formType == FormType::Ammo;
 
+        LogRemoteEquipStack("unequip_local", apActor->formID, apItem->formID);
         QueueEquipmentChange(apActor, std::move(evt));
     }
 

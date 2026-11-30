@@ -52,6 +52,9 @@ void* TP_MAKE_THISCALL(HookFormAllocate, GameHeap, size_t aSize, size_t aAlignme
     if (pExtension)
     {
         new (pExtension) ActorExtension;
+        // EVB-ENG-01: provenance record. Only the allocation size selects the type here; counted against actor_lifecycle
+        // removals in QA to show that extensions are constructed once and (while hook 37175 is off) never destroyed.
+        spdlog::debug("actor_extension event=constructed object={} size={} thread={}", pPointer, aSize, GetCurrentThreadId());
     }
 
     return pPointer;

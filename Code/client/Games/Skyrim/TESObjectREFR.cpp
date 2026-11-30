@@ -44,6 +44,7 @@ void QueueReferenceInventoryChange(TESObjectREFR* apReference, InventoryChangeEv
 {
     if (const auto* pActor = Cast<Actor>(apReference))
     {
+        Utils::ReportUpdateThreadCheck(Utils::UpdateThreadCheckSite::ActorInventory);
         auto ownershipToken = Utils::GetLocalOwnershipToken(pActor->formID);
         if (!ownershipToken && apTransferReference == PlayerCharacter::Get())
             ownershipToken = Utils::GetRemoteOwnershipToken(pActor->formID);

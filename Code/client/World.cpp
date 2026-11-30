@@ -2,6 +2,10 @@
 
 #include "World.h"
 
+#include <atomic>
+
+#include <EngineBridge/EquipmentDispatch.h>
+
 #include <Services/DiscoveryService.h>
 #include <Services/InputService.h>
 #include <Services/TransportService.h>
@@ -27,12 +31,65 @@
 
 #include <ModCompat/BehaviorVar.h>  
 
+namespace
+{
+class ScopedWorldUpdateProbe
+{
+public:
+    ScopedWorldUpdateProbe() noexcept
+        : m_enabled(spdlog::default_logger()->should_log(spdlog::level::debug))
+    {
+        if (!m_enabled)
+            return;
+
+        const uint32_t cThread = GetCurrentThreadId();
+        const uint32_t cPrevious = s_lastThread.exchange(cThread, std::memory_order_relaxed);
+        const uint32_t cActive = s_active.fetch_add(1, std::memory_order_relaxed) + 1;
+        ++s_depth;
+
+        if (cPrevious == 0)
+            spdlog::debug("world_update_context result=first_update thread={}", cThread);
+        else if (cPrevious != cThread && !s_threadChanged.test_and_set(std::memory_order_relaxed))
+            spdlog::debug("world_update_context result=thread_changed thread={} previous_thread={}", cThread, cPrevious);
+
+        if (s_depth > 1 && !s_reentered.test_and_set(std::memory_order_relaxed))
+            spdlog::warn("world_update_context result=reentered thread={} depth={}", cThread, s_depth);
+        if (cActive > s_depth && !s_overlapped.test_and_set(std::memory_order_relaxed))
+            spdlog::warn("world_update_context result=overlap thread={} active={} depth={}", cThread, cActive, s_depth);
+    }
+
+    ~ScopedWorldUpdateProbe() noexcept
+    {
+        if (m_enabled)
+        {
+            --s_depth;
+            s_active.fetch_sub(1, std::memory_order_relaxed);
+        }
+    }
+
+    TP_NOCOPYMOVE(ScopedWorldUpdateProbe);
+
+private:
+    static inline std::atomic<uint32_t> s_lastThread{0};
+    static inline std::atomic<uint32_t> s_active{0};
+    static inline thread_local uint32_t s_depth{0};
+    static inline std::atomic_flag s_threadChanged = ATOMIC_FLAG_INIT;
+    static inline std::atomic_flag s_reentered = ATOMIC_FLAG_INIT;
+    static inline std::atomic_flag s_overlapped = ATOMIC_FLAG_INIT;
+
+    const bool m_enabled;
+};
+}
+
 World::World()
     : m_runner(m_dispatcher)
     , m_transport(*this, m_dispatcher)
     , m_modSystem(m_dispatcher)
     , m_lastFrameTime{std::chrono::high_resolution_clock::now()}
 {
+    if (EngineBridge::EquipmentDispatch::IsEnabled())
+        m_equipmentDispatch = std::make_unique<EngineBridge::EquipmentDispatch>(*this);
+
     ctx().emplace<ImguiService>();
     ctx().emplace<DiscoveryService>(*this, m_dispatcher);
     ctx().emplace<OverlayService>(*this, m_transport, m_dispatcher);
@@ -62,6 +119,10 @@ World::~World() = default;
 
 void World::Update() noexcept
 {
+    const ScopedWorldUpdateProbe cUpdateProbe;
+    const EngineBridge::EquipmentDispatch::UpdateScope cEquipmentUpdate(m_equipmentDispatch.get());
+    if (!cEquipmentUpdate)
+        return;
     const auto cNow = std::chrono::high_resolution_clock::now();
     const auto cDelta = cNow - m_lastFrameTime;
     m_lastFrameTime = cNow;

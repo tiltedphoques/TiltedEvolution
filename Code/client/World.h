@@ -13,6 +13,11 @@
 
 #include <Structs/ServerSettings.h>
 
+namespace EngineBridge
+{
+class EquipmentDispatch;
+}
+
 struct World : entt::registry
 {
     World();
@@ -23,6 +28,7 @@ struct World : entt::registry
     RunnerService& GetRunner() noexcept;
     TransportService& GetTransport() noexcept;
     ModSystem& GetModSystem() noexcept;
+    EngineBridge::EquipmentDispatch* GetEquipmentDispatch() noexcept { return m_equipmentDispatch.get(); }
 
     PartyService& GetPartyService() noexcept { return ctx().at<PartyService>(); }
     const PartyService& GetPartyService() const noexcept { return ctx().at<const PartyService>(); }
@@ -51,6 +57,7 @@ private:
     TransportService m_transport;
     ModSystem m_modSystem;
     ServerSettings m_serverSettings{};
+    std::unique_ptr<EngineBridge::EquipmentDispatch> m_equipmentDispatch;
 
     std::chrono::high_resolution_clock::time_point m_lastFrameTime;
 };

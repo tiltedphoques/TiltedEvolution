@@ -1,9 +1,51 @@
+#include <atomic>
 #include <World.h>
 #include <Components.h>
 #include <Actor.h>
 
 namespace Utils
 {
+
+static std::atomic<uint32_t> s_updateThreadId{0};
+
+void NoteUpdateThread() noexcept
+{
+    s_updateThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
+}
+
+void ReportUpdateThreadCheck(UpdateThreadCheckSite aSite) noexcept
+{
+    struct Samples
+    {
+        std::atomic_flag OnUpdate = ATOMIC_FLAG_INIT;
+        std::atomic_flag OffUpdate = ATOMIC_FLAG_INIT;
+        std::atomic_flag BeforeUpdate = ATOMIC_FLAG_INIT;
+    };
+
+    static Samples s_equipment;
+    static Samples s_actorInventory;
+    const bool cEquipment = aSite == UpdateThreadCheckSite::Equipment;
+    auto& samples = cEquipment ? s_equipment : s_actorInventory;
+    const char* cpSite = cEquipment ? "EquipManager" : "TESObjectREFR.actor_inventory";
+
+    const uint32_t cUpdateThread = s_updateThreadId.load(std::memory_order_relaxed);
+    const uint32_t cThread = GetCurrentThreadId();
+    if (cUpdateThread != 0 && cUpdateThread != cThread)
+    {
+        if (!samples.OffUpdate.test_and_set(std::memory_order_relaxed))
+            spdlog::warn("thread_check site={} thread={} update_thread={} result=off_update", cpSite, cThread, cUpdateThread);
+        return;
+    }
+
+    if (!spdlog::default_logger()->should_log(spdlog::level::debug))
+        return;
+
+    auto& sample = cUpdateThread == 0 ? samples.BeforeUpdate : samples.OnUpdate;
+    if (!sample.test_and_set(std::memory_order_relaxed))
+        spdlog::debug("thread_check site={} thread={} update_thread={} result={}", cpSite, cThread, cUpdateThread,
+                      cUpdateThread == 0 ? "before_update" : "on_update");
+}
+
 
 std::optional<uint32_t> GetServerId(entt::entity aEntity) noexcept
 {

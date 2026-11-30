@@ -156,6 +156,9 @@ void PlayerService::OnPlayerDialogueEvent(const PlayerDialogueEvent& acEvent) co
     if (!partyService.IsInParty())
         return;
 
+    if (m_world.GetServerSettings().ProtagonistMode && !partyService.IsLeader())
+        spdlog::info("[DialogueLog] guest option='{}' index={} speakerHandle={:X} DIAL={:08X} INFO={:08X}", acEvent.Text, acEvent.Index, acEvent.SpeakerHandle, acEvent.TopicId, acEvent.TopicInfoId);
+
     PlayerDialogueRequest request{};
     request.Text = acEvent.Text;
 

@@ -60,6 +60,7 @@ private:
     World& m_world;
     entt::dispatcher& m_dispatcher;
     TransportService& m_transport;
+    uint64_t m_nextOperationId{1}; // idempotency key for RequestInventoryChanges (server ignores repeats)
 
     entt::scoped_connection m_updateConnection;
     entt::scoped_connection m_inventoryConnection;

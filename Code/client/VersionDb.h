@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <stdio.h>
@@ -149,7 +150,8 @@ public:
         _rdata.clear();
         for (int i = 0; i < 4; i++)
             _ver[i] = 0;
-        _moduleName = std::string();
+        _moduleName.clear();
+        _verStr.clear();
         _base = 0;
     }
 
@@ -159,6 +161,7 @@ public:
 
         if (!ParseVersionFromString(acExeVersion.c_str(), major, minor, revision, build))
         {
+            Clear();
             return false;
         }
 
@@ -284,28 +287,39 @@ public:
     // Address Library format version 5
     bool LoadV5(std::ifstream& file)
     {
-        char nameBuf[65] = {};
-        file.read(nameBuf, 64);
-        nameBuf[64] = '\0';
+        char nameBuf[64]{};
+        uint32_t pointerSize{};
+        uint32_t dataFormat{};
+        uint32_t addressCount{};
+        if (!file.read(nameBuf, sizeof(nameBuf)) ||
+            !file.read(reinterpret_cast<char*>(&pointerSize), sizeof(pointerSize)) ||
+            !file.read(reinterpret_cast<char*>(&dataFormat), sizeof(dataFormat)) ||
+            !file.read(reinterpret_cast<char*>(&addressCount), sizeof(addressCount)))
+            return false;
+
+        if (!std::memchr(nameBuf, '\0', sizeof(nameBuf)) || _stricmp(nameBuf, "SkyrimSE.exe") != 0 ||
+            pointerSize != sizeof(void*) || dataFormat != 0 || addressCount == 0)
+            return false;
+
+        const auto entriesStart = file.tellg();
+        const auto expectedBytes = static_cast<std::streamoff>(addressCount) * static_cast<std::streamoff>(sizeof(uint32_t));
+        file.seekg(0, std::ios::end);
+        if (!file || file.tellg() - entriesStart != expectedBytes || !file.seekg(entriesStart))
+            return false;
+
         _moduleName = nameBuf;
-
-        const auto pointerSize = read<std::uint64_t>(file);
-        (void)pointerSize;
-
-        const auto addressCount = read<std::uint32_t>(file);
-
-        for (std::uint32_t id = 0; id < addressCount; ++id)
+        for (uint32_t id = 0; id < addressCount; ++id)
         {
-            const auto offset = read<std::uint32_t>(file);
-
+            uint32_t offset{};
+            if (!file.read(reinterpret_cast<char*>(&offset), sizeof(offset)))
+                return false;
             if (offset == 0)
                 continue;
 
             _data[id] = offset;
             _rdata[offset] = id;
         }
-
-        return true;
+        return !_data.empty();
     }
 
     bool Load(const std::filesystem::path& acGamePath, int major, int minor, int revision, int build)
@@ -319,13 +333,17 @@ public:
         if (!file.good())
             return false;
 
-        int format = read<int>(file);
+        int format{};
+        int version[4]{};
+        if (!file.read(reinterpret_cast<char*>(&format), sizeof(format)) || (format != 2 && format != 5) ||
+            !file.read(reinterpret_cast<char*>(version), sizeof(version)))
+            return false;
 
-        if (format != 2 && format != 5)
+        if (format == 5 && (version[0] != major || version[1] != minor || version[2] != revision || version[3] != build))
             return false;
 
         for (int i = 0; i < 4; i++)
-            _ver[i] = read<int>(file);
+            _ver[i] = version[i];
 
         {
             char verName[64];
@@ -338,7 +356,11 @@ public:
             _base = (unsigned long long)handle;
         }
 
-        return format == 5 ? LoadV5(file) : LoadV2(file);
+        if (format == 5 ? LoadV5(file) : LoadV2(file))
+            return true;
+
+        Clear();
+        return false;
     }
 
     bool DumpToTextFile(const std::string& path)
