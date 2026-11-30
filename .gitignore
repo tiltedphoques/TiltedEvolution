@@ -80,3 +80,10 @@ distrib_releasedbg/
 new_addresses.txt
 
 packaged/*
+
+# Local development artifacts (never commit): staged builds, private test logs, downloaded mods, tool config
+/distrib-latest/
+/mods/
+/logs/
+/testeamigo/
+/.serena/
