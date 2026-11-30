@@ -1,4 +1,5 @@
 #include <Messages/AssignCharacterRequest.h>
+#include <ReadCount.h>
 
 void AssignCharacterRequest::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -20,6 +21,9 @@ void AssignCharacterRequest::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter
     Serialization::WriteBool(aWriter, IsPlayerSummon);
     CurrentActorData.Serialize(aWriter);
     LeveledNpcPickId.Serialize(aWriter);
+
+    QuestId.Serialize(aWriter);
+    Serialization::WriteVarInt(aWriter, QuestAliasId);
 }
 
 void AssignCharacterRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept
@@ -38,7 +42,7 @@ void AssignCharacterRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aRead
     aReader.ReadBits(dest, 32);
     ChangeFlags = dest & 0xFFFFFFFF;
 
-    AppearanceBuffer = Serialization::ReadString(aReader);
+    AppearanceBuffer = ReadBoundedString(aReader);
 
     FactionsContent = {};
     FactionsContent.Deserialize(aReader);
@@ -55,4 +59,12 @@ void AssignCharacterRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aRead
 
     CurrentActorData.Deserialize(aReader);
     LeveledNpcPickId.Deserialize(aReader);
+
+    QuestId = {};
+    QuestAliasId = 0;
+    if (HasRemainingBits(aReader, 8))
+    {
+        QuestId.Deserialize(aReader);
+        QuestAliasId = static_cast<uint32_t>(Serialization::ReadVarInt(aReader) & 0xFFFFFFFF);
+    }
 }

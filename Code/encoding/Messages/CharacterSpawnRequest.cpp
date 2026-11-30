@@ -1,4 +1,5 @@
 #include <Messages/CharacterSpawnRequest.h>
+#include <ReadCount.h>
 
 void CharacterSpawnRequest::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -39,7 +40,7 @@ void CharacterSpawnRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReade
     aReader.ReadBits(dest, 32);
     ChangeFlags = dest & 0xFFFFFFFF;
 
-    AppearanceBuffer = Serialization::ReadString(aReader);
+    AppearanceBuffer = ReadBoundedString(aReader);
     InventoryContent = {};
     InventoryContent.Deserialize(aReader);
 

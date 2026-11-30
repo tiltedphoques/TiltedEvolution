@@ -1,4 +1,5 @@
 #include <Structs/CharacterData.h>
+#include <ReadCount.h>
 #include <TiltedCore/Serialization.hpp>
 
 using TiltedPhoques::Serialization;
@@ -36,7 +37,7 @@ void CharacterData::Deserialize(TiltedPhoques::Buffer::Reader& aReader) noexcept
     aReader.ReadBits(dest, 32);
     ChangeFlags = dest & 0xFFFFFFFF;
 
-    AppearanceBuffer = Serialization::ReadString(aReader);
+    AppearanceBuffer = ReadBoundedString(aReader);
     InventoryContent = {};
     InventoryContent.Deserialize(aReader);
 

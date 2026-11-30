@@ -1,4 +1,5 @@
 #include <Messages/NotifyPlayerList.h>
+#include <ReadCount.h>
 #include <TiltedCore/Serialization.hpp>
 
 void NotifyPlayerList::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
@@ -21,6 +22,6 @@ void NotifyPlayerList::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) no
     for (auto i = 0u; i < count; ++i)
     {
         uint32_t id = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
-        Players[id] = Serialization::ReadString(aReader);
+        Players[id] = ReadBoundedString(aReader);
     }
 }

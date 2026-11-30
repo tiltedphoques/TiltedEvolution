@@ -14,6 +14,16 @@ void RequestActionEvents::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) c
         for (const auto& action : actions)
             action.GenerateDifferential(ActionEvent{}, aWriter);
     }
+
+    if (!HasOwnershipEpochs)
+        return;
+
+    Serialization::WriteVarInt(aWriter, OwnershipEpochs.size());
+    for (const auto& [serverId, epoch] : OwnershipEpochs)
+    {
+        Serialization::WriteVarInt(aWriter, serverId);
+        Serialization::WriteVarInt(aWriter, epoch);
+    }
 }
 
 void RequestActionEvents::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept
@@ -31,5 +41,17 @@ void RequestActionEvents::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader)
 
         for (auto& action : actions)
             action.ApplyDifferential(aReader);
+    }
+
+    HasOwnershipEpochs = HasRemainingBits(aReader, 8);
+    OwnershipEpochs.clear();
+    if (HasOwnershipEpochs)
+    {
+        const auto epochCount = ReadBoundedCount(aReader);
+        for (auto i = 0u; i < epochCount; ++i)
+        {
+            const uint32_t cServerId = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
+            OwnershipEpochs[cServerId] = static_cast<uint32_t>(Serialization::ReadVarInt(aReader) & 0xFFFFFFFF);
+        }
     }
 }

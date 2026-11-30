@@ -1,4 +1,5 @@
 #include <Structs/AnimationVariables.h>
+#include <ReadCount.h>
 #include <TiltedCore/Serialization.hpp>
 #include <iostream>
 
@@ -110,21 +111,37 @@ void AnimationVariables::GenerateDiff(const AnimationVariables& aPrevious, Tilte
 // 
 void AnimationVariables::ApplyDiff(TiltedPhoques::Buffer::Reader& aReader)
 {
-    size_t booleansSize = TiltedPhoques::Serialization::ReadVarInt(aReader);
-    size_t integersSize = TiltedPhoques::Serialization::ReadVarInt(aReader);
-    size_t floatsSize   = TiltedPhoques::Serialization::ReadVarInt(aReader);
+    const uint64_t booleansSize = TiltedPhoques::Serialization::ReadVarInt(aReader);
+    const uint64_t integersSize = TiltedPhoques::Serialization::ReadVarInt(aReader);
+    const uint64_t floatsSize   = TiltedPhoques::Serialization::ReadVarInt(aReader);
+
+    // The three counts come from an UNTRUSTED packet. The change table that follows carries one bit per element, so a
+    // valid packet can never claim more elements than it has bits left. A forged count used to reach assign()/vector
+    // construction, throw bad_alloc inside this noexcept decode path and terminate the server (EVB-NET-01 N5).
+    // Validate before touching any state; an invalid packet leaves the variables unchanged.
+    const uint64_t cTotalBits = static_cast<uint64_t>(aReader.GetBuffer()->GetSize()) * 8u;
+    const uint64_t cPosition = static_cast<uint64_t>(aReader.GetBitPosition());
+    const uint64_t cRemainingBits = cTotalBits > cPosition ? cTotalBits - cPosition : 0u;
+    if (booleansSize > cRemainingBits || integersSize > cRemainingBits || floatsSize > cRemainingBits ||
+        booleansSize + integersSize + floatsSize > cRemainingBits)
+        return;
+
+    const size_t changedSize = static_cast<size_t>(booleansSize + integersSize + floatsSize);
+    auto chars = ReadBoundedString(aReader);
+    if (chars.size() < ((changedSize + 7) >> 3))
+        return;
+
     if (Integers.size() != integersSize)
-        Integers.assign(integersSize, 0);
+        Integers.assign(static_cast<size_t>(integersSize), 0);
     if (Floats.size() != floatsSize)
-        Floats.assign(floatsSize, 0.f);
-    
-    TiltedPhoques::Vector<bool> changedVector(booleansSize + integersSize + floatsSize);
-    auto chars = TiltedPhoques::Serialization::ReadString(aReader);
+        Floats.assign(static_cast<size_t>(floatsSize), 0.f);
+
+    TiltedPhoques::Vector<bool> changedVector(changedSize);
     String_to_VectorBool(chars, changedVector);
 
-    Booleans.assign(changedVector.begin(), changedVector.begin() + booleansSize);
+    Booleans.assign(changedVector.begin(), changedVector.begin() + static_cast<size_t>(booleansSize));
 
-    auto biter = changedVector.begin() + booleansSize;
+    auto biter = changedVector.begin() + static_cast<size_t>(booleansSize);
     for (size_t i = 0; i < integersSize; i++)
         if (*biter++)
             Integers[i] = TiltedPhoques::Serialization::ReadVarInt(aReader);

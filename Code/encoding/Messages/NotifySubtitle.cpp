@@ -1,4 +1,5 @@
 #include <Messages/NotifySubtitle.h>
+#include <ReadCount.h>
 
 void NotifySubtitle::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -14,7 +15,7 @@ void NotifySubtitle::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noex
     ServerMessage::DeserializeRaw(aReader);
 
     ServerId = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
-    Text = Serialization::ReadString(aReader);
+    Text = ReadBoundedString(aReader);
     TopicFormId = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
     SceneId.Deserialize(aReader);
     ScenePhase = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;

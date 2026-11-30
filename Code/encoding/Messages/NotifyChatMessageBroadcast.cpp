@@ -1,4 +1,5 @@
 #include <Messages/NotifyChatMessageBroadcast.h>
+#include <ReadCount.h>
 
 void NotifyChatMessageBroadcast::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -12,6 +13,6 @@ void NotifyChatMessageBroadcast::DeserializeRaw(TiltedPhoques::Buffer::Reader& a
     ServerMessage::DeserializeRaw(aReader);
 
     MessageType = static_cast<ChatMessageType>(Serialization::ReadVarInt(aReader));
-    PlayerName = Serialization::ReadString(aReader);
-    ChatMessage = Serialization::ReadString(aReader);
+    PlayerName = ReadBoundedString(aReader);
+    ChatMessage = ReadBoundedString(aReader);
 }

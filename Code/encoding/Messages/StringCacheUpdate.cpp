@@ -1,4 +1,5 @@
 #include <Messages/StringCacheUpdate.h>
+#include <ReadCount.h>
 
 void StringCacheUpdate::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -19,7 +20,7 @@ void StringCacheUpdate::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) n
 
     for (auto i = 0ull; i < count; ++i)
     {
-        auto value = Serialization::ReadString(aReader);
+        auto value = ReadBoundedString(aReader);
 
         Values[i] = std::move(value);
     }

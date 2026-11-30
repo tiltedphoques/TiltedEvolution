@@ -1,4 +1,5 @@
 #include <Messages/RequestRespawn.h>
+#include <ReadCount.h>
 
 void RequestRespawn::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -12,6 +13,6 @@ void RequestRespawn::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noex
     ClientMessage::DeserializeRaw(aReader);
 
     ActorId = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
-    AppearanceBuffer = Serialization::ReadString(aReader);
+    AppearanceBuffer = ReadBoundedString(aReader);
     ChangeFlags = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
 }

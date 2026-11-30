@@ -1,4 +1,5 @@
 #include <Structs/CachedString.h>
+#include <ReadCount.h>
 #include <TiltedCore/Serialization.hpp>
 #include "StringCache.h"
 
@@ -46,7 +47,7 @@ void CachedString::Deserialize(TiltedPhoques::Buffer::Reader& aReader) noexcept
     }
     else
     {
-        *this = Serialization::ReadString(aReader);
+        *this = ReadBoundedString(aReader);
 
         StringCache::Get().AddWanted(*this);
     }

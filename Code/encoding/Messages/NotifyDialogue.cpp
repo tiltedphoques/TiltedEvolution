@@ -1,4 +1,5 @@
 #include <Messages/NotifyDialogue.h>
+#include <ReadCount.h>
 
 void NotifyDialogue::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -13,7 +14,7 @@ void NotifyDialogue::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noex
     ServerMessage::DeserializeRaw(aReader);
 
     ServerId = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
-    SoundFilename = Serialization::ReadString(aReader);
+    SoundFilename = ReadBoundedString(aReader);
     SceneId.Deserialize(aReader);
     ScenePhase = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
 }

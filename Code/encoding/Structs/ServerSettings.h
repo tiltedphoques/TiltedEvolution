@@ -17,4 +17,6 @@ struct ServerSettings
     bool DeathSystemEnabled{};
     bool SyncPlayerCalendar{};
     bool AutoPartyJoin{};
+    // Encoded in the optional message trailer to preserve legacy authentication field offsets.
+    bool ProtagonistMode{};
 };

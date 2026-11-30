@@ -1,4 +1,5 @@
 #include <Messages/NotifyPlayerLeft.h>
+#include <ReadCount.h>
 #include <TiltedCore/Serialization.hpp>
 
 void NotifyPlayerLeft::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
@@ -12,5 +13,5 @@ void NotifyPlayerLeft::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) no
     ServerMessage::DeserializeRaw(aReader);
 
     PlayerId = Serialization::ReadVarInt(aReader) & 0xFFFFFFFF;
-    Username = Serialization::ReadString(aReader);
+    Username = ReadBoundedString(aReader);
 }

@@ -1,4 +1,5 @@
 #include <Structs/Mods.h>
+#include <ReadCount.h>
 #include <TiltedCore/Serialization.hpp>
 #include <algorithm>
 
@@ -39,6 +40,6 @@ void Mods::Deserialize(TiltedPhoques::Buffer::Reader& aReader) noexcept
         aReader.ReadBits(data, 16);
         ModList[i].Id = data & 0xFFFF;
         ModList[i].IsLite = Serialization::ReadBool(aReader);
-        ModList[i].Filename = Serialization::ReadString(aReader);
+        ModList[i].Filename = ReadBoundedString(aReader);
     }
 }

@@ -1,4 +1,5 @@
 #include <Messages/NotifyPlayerDialogue.h>
+#include <ReadCount.h>
 
 void NotifyPlayerDialogue::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
@@ -10,6 +11,6 @@ void NotifyPlayerDialogue::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader
 {
     ServerMessage::DeserializeRaw(aReader);
 
-    Name = Serialization::ReadString(aReader);
-    Text = Serialization::ReadString(aReader);
+    Name = ReadBoundedString(aReader);
+    Text = ReadBoundedString(aReader);
 }

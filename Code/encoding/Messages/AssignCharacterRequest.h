@@ -30,7 +30,7 @@ struct AssignCharacterRequest final : ClientMessage
     bool operator==(const AssignCharacterRequest& acRhs) const noexcept
     {
         return GetOpcode() == acRhs.GetOpcode() && Cookie == acRhs.Cookie && ReferenceId == acRhs.ReferenceId && FormId == acRhs.FormId && CellId == acRhs.CellId && WorldSpaceId == acRhs.WorldSpaceId && Position == acRhs.Position && Rotation == acRhs.Rotation && ChangeFlags == acRhs.ChangeFlags &&
-               AppearanceBuffer == acRhs.AppearanceBuffer && FactionsContent == acRhs.FactionsContent && LatestAction == acRhs.LatestAction && FaceTints == acRhs.FaceTints && QuestContent == acRhs.QuestContent && IsDragon == acRhs.IsDragon && IsMount == acRhs.IsMount && IsPlayerSummon == acRhs.IsPlayerSummon && LeveledNpcPickId == acRhs.LeveledNpcPickId;
+               AppearanceBuffer == acRhs.AppearanceBuffer && FactionsContent == acRhs.FactionsContent && LatestAction == acRhs.LatestAction && FaceTints == acRhs.FaceTints && QuestContent == acRhs.QuestContent && IsDragon == acRhs.IsDragon && IsMount == acRhs.IsMount && IsPlayerSummon == acRhs.IsPlayerSummon && LeveledNpcPickId == acRhs.LeveledNpcPickId && QuestId == acRhs.QuestId && QuestAliasId == acRhs.QuestAliasId;
     }
 
     uint32_t Cookie{};
@@ -51,4 +51,9 @@ struct AssignCharacterRequest final : ClientMessage
     bool IsMount{};
     bool IsPlayerSummon{};
     ActorData CurrentActorData{};
+
+    // Optional trailing section (protocol v3, QER pilot): the quest and alias that created this local actor.
+    // Empty QuestId = no provenance. The server validates it against the pilot alias table before trusting it.
+    GameId QuestId{};
+    uint32_t QuestAliasId{};
 };
