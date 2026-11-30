@@ -52,3 +52,12 @@ Servidor com `bProtagonistMode=true`, `bAutoPartyJoin=true`; mesmos mods (CC) no
 6. Dragão: anotar se aparece, onde pousa e em qual cliente; procurar `Disabled actor is being re-enabled: 5A6CA`.
 7. Reconexão do convidado no meio da cena; depois concluir a quest.
 Coletar com `COLETAR-LOGS.ps1` e anotar hora de cada defeito. Critério: contagem visual de soldados/guardas igual nos dois PCs.
+
+
+## 9. Controlador de protagonista: classificador de diálogo (INFO) — pesquisa offline
+`testlab/scripts/info_classify.py` classifica cada fragmento `TIF__<INFO>` dos 5958 scripts de diálogo do jogo (decompilados localmente com Champollion; nada extraído entra no repositório).
+- **Resultado:** 3525 mudam estado de quest (`SetStage`, objetivos, `Start/Stop`, `SendStoryEvent`…), 116 abrem comércio/serviço (`ShowBarterMenu`, treino, presente, reparo), 11 fazem as duas coisas, 2306 fazem outra coisa (itens, relação…).
+- **Validação contra casos conhecidos da rodada 1:** os INFO de comércio `0008069D`, `000A9634`, `0006BC2E`, `00024849` saem como `service`; a fala de Helgen escolhida pelo convidado (`000D1981`, DIAL `000D1978`) sai como `quest`.
+- **Limites:** INFO sem fragmento TIF não aparece (sem efeito de script); efeitos vindos de cenas (SCEN) e de scripts de quest/alias não passam por aqui; as 11 entradas `both` exigem política própria.
+- **Uso previsto (não implementado):** o cliente já recebe `TopicInfoId` no `PlayerDialogueEvent` (1.7.104). Com a tabela local, um convidado em Modo Protagonista pode **registrar** (e depois conter) só escolhas `quest`, mantendo `service` e `other`. A tabela é metadado derivado da instalação do jogador e fica fora do repositório (gerada localmente).
+- **Fronteira de commit do diálogo:** continua válida a restrição do relatório Ghidra: o chamador (VA 0x14092AB70) segue para 0x1405EFB90 e consome a seleção em `MenuTopicManager+0x18` sem examinar o retorno de `HookPlayDialogueOption`; **não** se pode apenas retornar falso. O ponto seguro a investigar é o **efeito** (a mudança de quest do convidado), não a seleção.
