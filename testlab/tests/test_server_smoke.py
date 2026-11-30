@@ -22,11 +22,10 @@ def test_server_starts_listens_and_idles(env, run_dir, report):
         exit_code = srv.quit_graceful()
     finally:
         srv.stop()
-    # Graceful /quit through the console helper worked once by hand (exit 0) but is NOT reliable from
-    # this harness yet (times out), so it is recorded as evidence, not asserted. See testlab/README.md.
-    report.add("server-idle-smoke", "PASS" if alive else "FAIL",
+    report.add("server-idle-smoke", "PASS" if alive and exit_code == 0 else "FAIL",
                {"startup_s": round(startup, 2), "port_listening": True, **summary,
                 "ready_line_seen": bool(READY.search(log)), "quit_exit_code": exit_code},
-               "dedicated, no clients; /quit via console helper " + ("exited 0" if exit_code == 0 else "did not exit in time, hard stop"))
+               f"dedicated, no clients, /quit exit code: {exit_code}")
     assert alive
+    assert exit_code == 0, 'The dedicated server did not exit cleanly after /quit.'
     assert summary["n"] >= 5

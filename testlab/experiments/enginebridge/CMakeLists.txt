@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.21)
+project(everbound_enginebridge LANGUAGES CXX)
+
+find_package(Threads REQUIRED)
+add_executable(equipment_ownership_tests equipment_ownership_tests.cpp)
+target_compile_features(equipment_ownership_tests PRIVATE cxx_std_20)
+target_include_directories(equipment_ownership_tests PRIVATE "../../../Code/client")
+target_link_libraries(equipment_ownership_tests PRIVATE Threads::Threads)
+enable_testing()
+add_test(NAME equipment_ownership_fence COMMAND equipment_ownership_tests)
+
+if(WIN32)
+    add_executable(equipment_preflight_tests equipment_preflight_tests.cpp)
+    target_compile_features(equipment_preflight_tests PRIVATE cxx_std_20)
+    target_include_directories(equipment_preflight_tests PRIVATE "../../../Code/client")
+    add_test(NAME equipment_hook_preflight COMMAND equipment_preflight_tests)
+endif()

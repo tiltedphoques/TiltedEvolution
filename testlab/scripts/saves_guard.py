@@ -1,65 +1,96 @@
-"""Protect personal saves around a test round. The game rotates autosaves even when you "only test",
-which can delete old .ess files. This script copies; it never overwrites or deletes anything in Saves.
+"""Copy and verify Skyrim saves and INIs without overwriting the live profile."""
 
-  python scripts/saves_guard.py backup  --to D:\\tmp\\everbound-qa
-  python scripts/saves_guard.py verify  --backup D:\\tmp\\everbound-qa\\backup-YYYYmmdd-HHMMSS [--restore-missing]
-"""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
-import sys
 import time
 from pathlib import Path
 
 SAVES = Path.home() / "Documents" / "My Games" / "Skyrim Special Edition"
 
 
-def backup(dest_root: Path) -> Path:
+def profile_files(root: Path) -> dict[Path, tuple[int, str]]:
+    saves = root / "Saves"
+    if not saves.is_dir():
+        raise FileNotFoundError(f"No Saves directory under {root}")
+
+    paths = list(root.glob("*.ini")) + list(saves.rglob("*"))
+    result = {}
+    for path in paths:
+        if not path.is_file():
+            continue
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        result[path.relative_to(root)] = (path.stat().st_size, digest.hexdigest())
+    return result
+
+
+def compare(live: Path, copied: Path) -> tuple[set[Path], set[Path], set[Path]]:
+    current = profile_files(live)
+    expected = profile_files(copied)
+    missing = expected.keys() - current.keys()
+    changed = {name for name in expected.keys() & current.keys() if expected[name] != current[name]}
+    extra = current.keys() - expected.keys()
+    print(f"backup={len(expected)} live={len(current)} missing={len(missing)} "
+          f"content_changed={len(changed)} new={len(extra)}")
+    return missing, changed, extra
+
+
+def backup(dest_root: Path, live: Path = SAVES) -> Path:
+    if dest_root.resolve().is_relative_to(live.resolve()):
+        raise ValueError("Backup destination must be outside the live Skyrim profile.")
+    dest_root.mkdir(parents=True, exist_ok=True)
     dest = dest_root / f"backup-{time.strftime('%Y%m%d-%H%M%S')}"
-    dest.mkdir(parents=True)
-    for ini in SAVES.glob("*.ini"):
+    dest.mkdir()
+    for ini in live.glob("*.ini"):
         shutil.copy2(ini, dest / ini.name)
-    shutil.copytree(SAVES / "Saves", dest / "Saves", copy_function=shutil.copy2)
-    a = sorted((SAVES / "Saves").iterdir())
-    b = sorted((dest / "Saves").iterdir())
-    ok = len(a) == len(b) and sum(f.stat().st_size for f in a) == sum(f.stat().st_size for f in b)
-    print(f"backup {dest}: {len(b)} files, verified={ok}")
+    shutil.copytree(live / "Saves", dest / "Saves", copy_function=shutil.copy2)
+
+    if any(compare(live, dest)):
+        raise RuntimeError(f"Backup differs from the live profile: {dest}")
+    print(f"Content-verified backup: {dest}")
     return dest
 
 
-def verify(bk: Path, restore: bool) -> int:
-    live = {f.name: f for f in (SAVES / "Saves").iterdir() if f.is_file()}
-    base = {f.name: f for f in (bk / "Saves").iterdir() if f.is_file()}
-    missing = [n for n in base if n not in live]
-    changed = [n for n in base if n in live and (live[n].stat().st_size != base[n].stat().st_size)]
-    new = [n for n in live if n not in base]
-    print(f"backup={len(base)} live={len(live)} missing={len(missing)} size_changed={len(changed)} new={len(new)}")
-    for n in missing:
-        print("  missing:", n)
-    for n in changed:
-        print("  CHANGED (not touched by this script):", n)
-    if restore and missing:
-        for n in missing:
-            shutil.copy2(base[n], SAVES / "Saves" / n)
-        print(f"restored {len(missing)} missing file(s) by copy")
-    return 1 if changed else 0
+def verify(bk: Path, restore: bool, live: Path = SAVES) -> int:
+    if bk.resolve() == live.resolve():
+        raise ValueError("Backup and live Skyrim profile must be different directories.")
+    missing, changed, extra = compare(live, bk)
+    if restore:
+        for name in missing:
+            if name.parts[0] != "Saves":
+                continue
+            restored = live / name
+            restored.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with (bk / name).open("rb") as source, restored.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+            except FileExistsError:
+                continue
+        missing, changed, extra = compare(live, bk)
+    return int(bool(missing or changed or extra))
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    b = sub.add_parser("backup")
-    b.add_argument("--to", type=Path, required=True)
-    v = sub.add_parser("verify")
-    v.add_argument("--backup", type=Path, required=True)
-    v.add_argument("--restore-missing", action="store_true")
-    a = ap.parse_args()
-    if a.cmd == "backup":
-        backup(a.to)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--game-documents", type=Path, default=SAVES,
+                        help="Skyrim directory containing the Saves folder and game INIs")
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    backup_cmd = commands.add_parser("backup")
+    backup_cmd.add_argument("--to", type=Path, required=True)
+    verify_cmd = commands.add_parser("verify")
+    verify_cmd.add_argument("--backup", type=Path, required=True)
+    verify_cmd.add_argument("--restore-missing", action="store_true")
+    args = parser.parse_args()
+    if args.cmd == "backup":
+        backup(args.to, args.game_documents)
         return 0
-    return verify(a.backup, a.restore_missing)
+    return verify(args.backup, args.restore_missing, args.game_documents)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

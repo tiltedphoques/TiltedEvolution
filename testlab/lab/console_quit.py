@@ -1,4 +1,4 @@
-"""Helper: type '/quit' + Enter into another process's console. Usage: console_quit.py <pid>."""
+"""Helper: type a command + Enter into a test server console. Usage: console_quit.py <pid> [command]."""
 import ctypes
 import ctypes.wintypes as w
 import sys
@@ -13,7 +13,7 @@ class REC(ctypes.Structure):
     _fields_ = [("EventType", w.WORD), ("pad", w.WORD), ("Event", KEY)]
 
 
-def main(pid: int) -> int:
+def main(pid: int, command: str = "/quit") -> int:
     k = ctypes.windll.kernel32
     k.FreeConsole()
     if not k.AttachConsole(pid):
@@ -21,7 +21,7 @@ def main(pid: int) -> int:
         return 2
     h = k.CreateFileW("CONIN$", 0xC0000000, 3, None, 3, 0, None)
     recs = []
-    for ch in "/quit\r":
+    for ch in command + "\r":
         for down in (True, False):
             r = REC()
             r.EventType = 1  # KEY_EVENT
@@ -36,4 +36,4 @@ def main(pid: int) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(int(sys.argv[1])))
+    sys.exit(main(int(sys.argv[1]), *sys.argv[2:]))

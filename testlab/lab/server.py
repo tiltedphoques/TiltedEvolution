@@ -42,7 +42,7 @@ class DedicatedServer:
         self.startup_timeout = startup_timeout
         self.proc: subprocess.Popen | None = None
         self.startup_s: float | None = None
-        self.log_path = run_dir / "stdout.log"
+        self.log_path = run_dir / "logs" / "STServerOut.log"
 
     def _prepare(self):
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -58,12 +58,15 @@ class DedicatedServer:
 
     def start(self) -> float:
         self._prepare()
-        out = open(self.log_path, "wb")
+        if self.log_path.exists():
+            previous = self.log_path.with_name(f"STServerOut.previous-{time.time_ns()}.log")
+            self.log_path.rename(previous)
         t0 = time.perf_counter()
-        # CREATE_NEW_CONSOLE: the server expects a console; stdin is not piped (see EVB-004 notes).
+        # Keep native console handles so libuv can read /quit. Read the server's own logfile.
         self.proc = subprocess.Popen(
-            [str(self.run_dir / "SkyrimTogetherServer.exe")], cwd=self.run_dir,
-            stdout=out, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NEW_CONSOLE,
+            [str((self.run_dir / "SkyrimTogetherServer.exe").resolve())],
+            cwd=self.run_dir,
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
         )
         deadline = t0 + self.startup_timeout
         while time.perf_counter() < deadline:
