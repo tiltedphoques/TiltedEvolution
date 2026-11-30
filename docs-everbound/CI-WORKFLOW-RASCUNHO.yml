@@ -1,0 +1,129 @@
+# RASCUNHO NAO EXECUTADO / NAO ATIVADO
+# Este arquivo e apenas um rascunho documental baseado em docs-everbound/PROPOSTA-CI-TESTES.md.
+# NAO mover para .github/workflows/ sem revisao, aprovacao e validacao em runner real.
+
+name: Everbound CI (Rascunho - Nao Executado)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - everbound-dev
+  push:
+    branches:
+      - everbound-dev
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_MODE: releasedbg
+  SKYRIM_VERSION: latest
+  # Toolset MSVC v143 (VS 2022 17.14). Ver docs-everbound/PROPOSTA-CI-TESTES.md §2.2:
+  # toolset mais novo (14.52) falhou em Code/immersive_launcher/loader/MemoryLayout.cpp:35 (C2127).
+  # NAO VERIFICADO em windows-latest se o toolset 14.44 esta pre-instalado.
+  VS_TOOLSET: '14.44'
+
+jobs:
+  build-and-test:
+    name: Build & Test (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    if: "!contains(github.event.head_commit.message, 'ci skip')"
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          # Necessario para gerar BuildInfo.h a partir do historico git
+          fetch-depth: 0
+
+      - name: Checkout submodules
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --force --recursive --depth=1
+
+      - name: Cache xmake packages
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/.xmake/packages
+          key: ${{ runner.os }}-xmake-vs${{ env.VS_TOOLSET }}-${{ hashFiles('**/xmake.lua') }}
+          restore-keys: |
+            ${{ runner.os }}-xmake-vs${{ env.VS_TOOLSET }}-
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: 3.1.0
+          actions-cache-folder: '.xmake-cache'
+          actions-cache-key: ${{ runner.os }}
+
+      - name: Configure xmake and install dependencies
+        run: |
+          xmake config --plat=windows --arch=x64 --mode="$BUILD_MODE" --skyrim_version="$SKYRIM_VERSION" --vs_toolset="$VS_TOOLSET" --yes -vD
+
+      - name: Build with xmake
+        run: |
+          xmake -y
+          echo "STR_BUILD_DIR=build/windows/x64/${BUILD_MODE}/" >> "$GITHUB_ENV"
+
+      - name: Stage runtime DLLs next to binaries
+        run: |
+          xmake install -o distrib
+          cp -rf distrib/bin/* "$STR_BUILD_DIR"
+
+      # Roda TPTests, Console_Tests e Resources_Tests como obrigatorios.
+      # ESLoader_Tests e TiltedReverse_Tests permanecem listados como KNOWN-FAIL no script.
+      - name: Run C++ unit tests (TPTests, Console_Tests, Resources_Tests)
+        shell: pwsh
+        run: ./Tools/Scripts/run-unit-tests.ps1 -BuildDir "${{ env.STR_BUILD_DIR }}" -LogDir "$env:RUNNER_TEMP/unit-test-logs"
+
+      - name: Upload C++ unit test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-logs-${{ env.SKYRIM_VERSION }}-${{ env.BUILD_MODE }}-x64
+          path: ${{ runner.temp }}/unit-test-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Setup Python for testlab
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+          cache-dependency-path: 'testlab/requirements.txt'
+
+      - name: Install testlab dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r testlab/requirements.txt
+
+      # Executa pytest do testlab sem testes in-game.
+      # test_environment.py e ignorado porque exige SkyrimSE.exe, skse64_loader.exe,
+      # distrib-latest/bin/UI/index.html e ffmpeg, ausentes no runner limpo.
+      - name: Run testlab pytest (no in-game tests)
+        shell: pwsh
+        working-directory: testlab
+        env:
+          EVB_INGAME: '0'
+          EVB_TWO_CLIENTS: '0'
+        run: |
+          python -m pytest -v -m "not ingame and not twoclient" --ignore=tests/test_environment.py
+
+      - name: Upload testlab reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: testlab-reports-${{ env.SKYRIM_VERSION }}-${{ env.BUILD_MODE }}-x64
+          path: testlab/reports/
+          if-no-files-found: ignore
+          retention-days: 7

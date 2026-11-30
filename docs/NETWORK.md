@@ -65,6 +65,7 @@ This section describes the **current code**, not the proposed design above. Defa
 | `Gameplay:bAutoPartyJoin` | `true` | Players join a party automatically while there is only one party and the server is not public (`GameServer.cpp:43,210-212`). | |
 | `Gameplay:uDifficulty` | `4` | Difficulty for all players (0 Novice .. 5 Legendary) (`GameServer.cpp:36`). | |
 | `GameServer:uPort` / `uMaxPlayerCount` / `bPremiumMode` | `10578` / `8` / `true` | Port; player cap (more than 8 is not recommended); tick rate 60 (true) or 30 (`GameServer.cpp:25-27`). | |
+| `Gameplay:bProtagonistMode` | `false` | In a party, only the leader can publish quest progress when enabled. | Protocol v2 appends the mode as a varint after capabilities in `AuthenticationResponse` and after settings in `NotifySettingsChange`. Readers default to disabled when the trailer is absent. |
 | `ModPolicy:bEnableModCheck` / `bAllowSKSE` / `bAllowMO2` | `false` / `true` / `true` | Mod policy at join (`GameServer.cpp:45-47`; flagged locked). | Present in the working tree; check against the final handshake code before documenting as released. |
 
 Deliberately **not** claimed here: that any of these options is safe on long sessions, or that turning an experimental option on fixes a specific upstream issue. The two-client rounds recorded in `docs-everbound/EVB-004-smoke-2-clientes.md` did not exercise item drops or misc-quest sync.
