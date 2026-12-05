@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 struct World;
 struct ImguiService;
 struct TransportService;
@@ -29,6 +31,8 @@ struct PartyService
     const Map<uint32_t, String>& GetPlayers() const noexcept { return m_players; }
     Map<uint32_t, uint64_t>& GetInvitations() noexcept { return m_invitations; }
     [[nodiscard]] bool HasPendingInvitations() const noexcept { return !m_invitations.empty(); }
+    // The local player plus each other party member still connected. Safe to call from any thread.
+    [[nodiscard]] uint32_t GetConnectedMemberCount() const noexcept { return m_connectedMemberCount.load(std::memory_order_relaxed); }
 
     void CreateParty() const noexcept;
     void LeaveParty() const noexcept;
@@ -48,6 +52,7 @@ protected:
 
 private:
     void DestroyParty() noexcept;
+    void UpdateConnectedMemberCount() noexcept;
 
     Map<uint32_t, String> m_players;
     Map<uint32_t, uint64_t> m_invitations;
@@ -57,6 +62,8 @@ private:
     bool m_isLeader = false;
     uint32_t m_leaderPlayerId;
     Vector<uint32_t> m_partyMembers;
+    // Read by damage hooks, which can run on engine worker threads.
+    std::atomic<uint32_t> m_connectedMemberCount{1};
 
     World& m_world;
     TransportService& m_transport;
