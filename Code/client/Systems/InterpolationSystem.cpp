@@ -136,8 +136,9 @@ void InterpolationSystem::Update(Actor* apActor, InterpolationComponent& aInterp
         {
             if (aInterpolationComponent.IsMountMoving)
             {
-                // Assumed, the behavior graph wasn't checked: after mounting, moveStart is refused until PairEnd takes
-                // effect on the next graph update, so a refused moveStart is retried on every snapshot until it is accepted.
+                // In horsebehavior.hkx, MountSynced/DismountSynced only leave on PairEnd and moveStart only exists outside
+                // them. Assumed: PairEnd takes effect on the next graph update and moveStart returns false until then, so a
+                // refused moveStart is retried on every snapshot until it is accepted.
                 BSFixedString pairEnd("PairEnd");
                 apActor->SendAnimationEvent(&pairEnd);
                 BSFixedString moveStart("moveStart");
