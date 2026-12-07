@@ -20,6 +20,15 @@ static TPerformAction* RealPerformAction;
 // TODO: make scoped override
 thread_local bool g_forceAnimation = false;
 
+// ActionActivate in Skyrim.esm (default object 0x37)
+constexpr uint32_t kActionActivateId = 0x13009;
+
+static bool IsMountRef(TESObjectREFR* apRef) noexcept
+{
+    auto* pActor = Cast<Actor>(apRef);
+    return pActor && pActor->IsMount();
+}
+
 uint8_t TP_MAKE_THISCALL(HookPerformAction, ActorMediator, TESActionData* apAction)
 {
     auto pActor = apAction->actor;
@@ -41,6 +50,12 @@ uint8_t TP_MAKE_THISCALL(HookPerformAction, ActorMediator, TESActionData* apActi
         const auto res = TiltedPhoques::ThisCall(RealPerformAction, apThis, apAction);
 
         // spdlog::debug("Action event name: {}, target name: {}", apAction->eventName.AsAscii(), apAction->targetEventName.AsAscii());
+
+        // Mounting performs ActionActivate on the mount (MountInteraction 40351). When it fails nothing is linked and the
+        // engine starts the mount package again (39637, 39669), so replaying a failed try would start the animation on the
+        // remote copy before the real climb
+        if (!res && apAction->action && apAction->action->formID == kActionActivateId && !g_forceAnimation && (pActor->IsMount() || IsMountRef(*apAction->target)))
+            return res;
 
         // This is a weird case where it gets spammed and doesn't do much, not sure if it still needs to be sent over the network
         if (apAction->someFlag == 1 || g_forceAnimation)

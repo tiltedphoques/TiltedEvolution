@@ -12,11 +12,17 @@
 #include <Games/Misc/SubtitleManager.h>
 
 #include <Forms/TESNPC.h>
+#include <ExtraData/ExtraOwnership.h>
+#include <AI/AIProcess.h>
+#include <Forms/TESPackage.h>
 #include <Interface/UI.h>
 #include <Forms/TESQuest.h>
 
 #include <BranchInfo.h>
 #include <Components.h>
+#include <NetImmerse/NiNode.h>
+#include <ModCompat/BehaviorVar.h>
+#include <Misc/BSFixedString.h>
 
 #include <Systems/InterpolationSystem.h>
 #include <Systems/AnimationSystem.h>
@@ -31,6 +37,7 @@
 #include <Events/ConnectedEvent.h>
 #include <Events/DisconnectedEvent.h>
 #include <Events/MountEvent.h>
+#include <Events/DismountEvent.h>
 #include <Events/InitPackageEvent.h>
 #include <Events/BeastFormChangeEvent.h>
 #include <Events/AddExperienceEvent.h>
@@ -94,6 +101,7 @@ CharacterService::CharacterService(World& aWorld, entt::dispatcher& aDispatcher,
     m_removeCharacterConnection = m_dispatcher.sink<NotifyRemoveCharacter>().connect<&CharacterService::OnRemoveCharacter>(this);
 
     m_mountConnection = m_dispatcher.sink<MountEvent>().connect<&CharacterService::OnMountEvent>(this);
+    m_dismountConnection = m_dispatcher.sink<DismountEvent>().connect<&CharacterService::OnDismountEvent>(this);
     m_notifyMountConnection = m_dispatcher.sink<NotifyMount>().connect<&CharacterService::OnNotifyMount>(this);
 
     m_initPackageConnection = m_dispatcher.sink<InitPackageEvent>().connect<&CharacterService::OnInitPackageEvent>(this);
@@ -302,6 +310,7 @@ void CharacterService::OnActorRemoved(const ActorRemovedEvent& acEvent) noexcept
 
 void CharacterService::OnUpdate(const UpdateEvent& acUpdateEvent) noexcept
 {
+    RunPendingMountUpdates();
     RunSpawnUpdates();
     RunLocalUpdates();
     RunFactionsUpdates();
@@ -1018,6 +1027,24 @@ void CharacterService::OnBeastFormChange(const BeastFormChangeEvent& acEvent) co
     m_transport.Send(request);
 }
 
+namespace
+{
+constexpr uint32_t kPlayerFactionId = 0xDB1;
+
+// A mount bought by one player stays owned by its stable's faction on every other client, because the owner is only set by
+// the buying client's script, so the others get "steal" and a bounty when they ride it. Party members own each other's mounts.
+void ShareMountOwnerWithParty(Actor* apMount) noexcept
+{
+    auto* pOwnership = Cast<ExtraOwnership>(apMount->extraData.GetByType(ExtraDataType::Ownership));
+    TESForm* pPlayerFaction = TESForm::GetById(kPlayerFactionId);
+    if (!pOwnership || !pOwnership->owner || !pPlayerFaction || pOwnership->owner == pPlayerFaction)
+        return;
+
+    spdlog::info("Mount {:X}: owner {:X} -> {:X} for a party rider", apMount->formID, pOwnership->owner->formID, pPlayerFaction->formID);
+    pOwnership->owner = pPlayerFaction;
+}
+} // namespace
+
 void CharacterService::OnMountEvent(const MountEvent& acEvent) const noexcept
 {
     auto view = m_world.view<FormIdComponent>();
@@ -1066,11 +1093,24 @@ void CharacterService::OnMountEvent(const MountEvent& acEvent) const noexcept
     request.MountId = mountServerId;
     request.MountOwnershipEpoch = mountOwnershipEpoch;
 
+    m_occupiedMounts[mountServerId] = pRiderLocalComponent->Id;
+    m_pendingMounts[mountServerId] = std::chrono::steady_clock::now();
+    RefreshOccupiedMountForms();
     m_transport.Send(request);
 }
 
 void CharacterService::OnNotifyMount(const NotifyMount& acMessage) const noexcept
 {
+    if (acMessage.Dismount)
+    {
+        m_occupiedMounts.erase(acMessage.MountId);
+        RefreshOccupiedMountForms();
+        return;
+    }
+
+    m_occupiedMounts[acMessage.MountId] = acMessage.RiderId;
+    RefreshOccupiedMountForms();
+
     auto remoteView = m_world.view<RemoteComponent, FormIdComponent>();
 
     const auto riderIt = std::find_if(std::begin(remoteView), std::end(remoteView), [remoteView, Id = acMessage.RiderId](auto entity) { return remoteView.get<RemoteComponent>(entity).Id == Id; });
@@ -1099,7 +1139,184 @@ void CharacterService::OnNotifyMount(const NotifyMount& acMessage) const noexcep
     if (!pMount)
         return;
 
+    const auto* pRiderPlayer = m_world.try_get<PlayerComponent>(*riderIt);
+    if (pRiderPlayer)
+    {
+        const auto& cMembers = m_world.GetPartyService().GetPartyMembers();
+        if (std::find(cMembers.begin(), cMembers.end(), pRiderPlayer->Id) != cMembers.end())
+            ShareMountOwnerWithParty(pMount);
+    }
+
     pRider->InitiateMountPackage(pMount);
+}
+
+bool CharacterService::IsMountOccupiedByOther(const uint32_t aMountFormId, const uint32_t aRiderFormId) const noexcept
+{
+    std::lock_guard guard(m_occupiedMountFormsLock);
+    const auto it = m_occupiedMountForms.find(aMountFormId);
+    return it != m_occupiedMountForms.end() && it->second != aRiderFormId;
+}
+
+void CharacterService::RefreshOccupiedMountForms() const noexcept
+{
+    Map<uint32_t, uint32_t> serverToForm;
+    const auto view = m_world.view<FormIdComponent>();
+    for (auto entity : view)
+    {
+        // Not Utils::GetServerId: it logs every entity still waiting for its server id, and this runs every 250 ms
+        const uint32_t cFormId = view.get<FormIdComponent>(entity).Id;
+        if (const auto* pLocal = m_world.try_get<LocalComponent>(entity))
+            serverToForm[pLocal->Id] = cFormId;
+        else if (const auto* pRemote = m_world.try_get<RemoteComponent>(entity))
+            serverToForm[pRemote->Id] = cFormId;
+    }
+
+    Map<uint32_t, uint32_t> occupiedForms;
+    for (auto it = m_occupiedMounts.begin(); it != m_occupiedMounts.end();)
+    {
+        const auto riderIt = serverToForm.find(it->second);
+        // The rider left the game or its entity is gone: the mount is free
+        if (riderIt == serverToForm.end())
+        {
+            it = m_occupiedMounts.erase(it);
+            continue;
+        }
+
+        if (const auto mountIt = serverToForm.find(it->first); mountIt != serverToForm.end())
+            occupiedForms[mountIt->second] = riderIt->second;
+        ++it;
+    }
+
+    std::lock_guard guard(m_occupiedMountFormsLock);
+    m_occupiedMountForms = std::move(occupiedForms);
+}
+
+namespace
+{
+bool ReadNodeWorld(NiAVObject* apNode, glm::vec3& aOut) noexcept
+{
+    if (!apNode)
+        return false;
+    aOut = apNode->worldTranslate;
+    return true;
+}
+} // namespace
+
+// A mount attempt can fail before the engine links rider and mount: InitiateMountPackage (37905) only queues an AI package,
+// so no interaction ever ends for HookEndInteraction to see. A mount the rider hasn't reached in time is freed.
+void CharacterService::RunPendingMountUpdates() noexcept
+{
+    constexpr auto cPollInterval = 250ms;
+    // shortcut: an NPC rider walking to a far mount for more than this frees it early; needs a verified
+    // "mount package still running" signal to fix
+    constexpr auto cClimbTimeout = 6000ms;
+    static std::chrono::steady_clock::time_point s_lastPoll;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (m_occupiedMounts.empty() || now - s_lastPoll < cPollInterval)
+        return;
+    s_lastPoll = now;
+
+    // Riders that left the game free their mounts
+    RefreshOccupiedMountForms();
+
+    Vector<uint32_t> expiredMounts;
+    for (auto it = m_pendingMounts.begin(); it != m_pendingMounts.end();)
+    {
+        const uint32_t mountId = it->first;
+        if (!m_occupiedMounts.contains(mountId))
+        {
+            it = m_pendingMounts.erase(it);
+            continue;
+        }
+
+        Actor* pMount = nullptr;
+        for (auto entity : m_world.view<FormIdComponent>())
+        {
+            const auto* pLocal = m_world.try_get<LocalComponent>(entity);
+            const auto* pRemote = m_world.try_get<RemoteComponent>(entity);
+            if ((pLocal && pLocal->Id == mountId) || (pRemote && pRemote->Id == mountId))
+            {
+                pMount = Cast<Actor>(TESForm::GetById(m_world.get<FormIdComponent>(entity).Id));
+                break;
+            }
+        }
+
+        // The engine linked them (41540 adds ExtraInteraction to both): HookEndInteraction takes it from here
+        if (pMount && pMount->extraData.GetByType(ExtraDataType::Interaction))
+        {
+            it = m_pendingMounts.erase(it);
+            continue;
+        }
+
+        if (now - it->second >= cClimbTimeout)
+            expiredMounts.push_back(mountId);
+        ++it;
+    }
+
+    for (const uint32_t cMountId : expiredMounts)
+        FreeMount(cMountId);
+}
+
+void CharacterService::OnDismountEvent(const DismountEvent& acEvent) const noexcept
+{
+    std::optional<uint32_t> riderId;
+    std::optional<uint32_t> mountId;
+    const auto view = m_world.view<FormIdComponent>();
+    for (auto entity : view)
+    {
+        const uint32_t cFormId = view.get<FormIdComponent>(entity).Id;
+        if (cFormId == acEvent.RiderID)
+        {
+            if (const auto* pRiderLocal = m_world.try_get<LocalComponent>(entity))
+                riderId = pRiderLocal->Id;
+        }
+        else if (cFormId == acEvent.MountID)
+            mountId = Utils::GetServerId(entity);
+    }
+
+    if (!riderId || !mountId)
+        return;
+
+    const auto it = m_occupiedMounts.find(*mountId);
+    if (it != m_occupiedMounts.end() && it->second == *riderId)
+        FreeMount(*mountId);
+}
+
+void CharacterService::FreeMount(const uint32_t aMountId) const noexcept
+{
+    const auto occupiedIt = m_occupiedMounts.find(aMountId);
+    if (occupiedIt == m_occupiedMounts.end())
+        return;
+
+    const uint32_t riderId = occupiedIt->second;
+    m_occupiedMounts.erase(occupiedIt);
+    m_pendingMounts.erase(aMountId);
+    RefreshOccupiedMountForms();
+
+    const LocalComponent* pRiderLocal = nullptr;
+    const LocalComponent* pMountLocal = nullptr;
+    for (auto entity : m_world.view<LocalComponent>())
+    {
+        const auto& local = m_world.get<LocalComponent>(entity);
+        if (local.Id == riderId)
+            pRiderLocal = &local;
+        else if (local.Id == aMountId)
+            pMountLocal = &local;
+    }
+
+    // The server only takes a dismount from the mount's owner
+    if (!pRiderLocal || !pMountLocal)
+        return;
+
+    MountRequest request{};
+    request.RiderId = pRiderLocal->Id;
+    request.RiderOwnershipEpoch = pRiderLocal->OwnershipEpoch;
+    request.MountId = aMountId;
+    request.MountOwnershipEpoch = pMountLocal->OwnershipEpoch;
+    request.Dismount = true;
+    m_transport.Send(request);
+    spdlog::info("Mount {:X} freed by rider {:X}", aMountId, riderId);
 }
 
 void CharacterService::OnInitPackageEvent(const InitPackageEvent& acEvent) const noexcept
@@ -1937,6 +2154,76 @@ void CharacterService::RunLocalUpdates() const noexcept
         m_transport.Send(movementMessage, TiltedPhoques::kUnreliableNoNagle);
 }
 
+namespace
+{
+float WrapPi(float aAngle) noexcept
+{
+    while (aAngle > 3.14159265f)
+        aAngle -= 6.2831853f;
+    while (aAngle < -3.14159265f)
+        aAngle += 6.2831853f;
+    return aAngle;
+}
+
+// Heading (Skyrim rotation z) of a node's world rotation, as NiMatrix3::ToEulerAnglesXYZ (70215) computes it
+float NodeHeading(NiAVObject* apNode) noexcept
+{
+    const auto& m = apNode->worldRotate;
+    return std::atan2(m[0][1], m[0][0]);
+}
+
+// A paired animation (mounting a horse) moves and turns the skeleton's root bone away from the actor (paired_mount.hkx raises
+// NPC Root about 130 units and turns it 90 degrees). The clip generator doesn't hand that motion to the actor
+// (bApplyMotionFromRoot is off for pa_HorseEnter/pa_HorseExit in horsebehavior.hkx) and the Mount clip has no motion data.
+// On remote actors it lands on top of the network position and heading (rider in the air and turned 90 degrees while
+// climbing); why the owner's client doesn't show it is not verified. Measured each frame from the bone itself,
+// so it follows any mount, angle or timing. Not gated on bIsSynced alone: the graph leaves the synced state a few frames
+// before the bone returns to the actor.
+void CancelPairRootMotion(Actor* apActor, InterpolationComponent& aInterpolation) noexcept
+{
+    // Riders only: the horse plays its half of the pair too, and moving it here stops its legs
+    if (!apActor || apActor->GetExtension()->GraphDescriptorHash != BehaviorVar::GetHumanoidHash())
+        return;
+
+    NiNode* pRoot = apActor->GetNiNode();
+    if (!pRoot)
+        return;
+
+    static BSFixedString s_npcRoot("NPC Root [Root]");
+    NiAVObject* pBone = pRoot->GetByName(s_npcRoot);
+    glm::vec3 root{}, bone{};
+    if (!ReadNodeWorld(pRoot, root) || !ReadNodeWorld(pBone, bone))
+        return;
+
+    const glm::vec3 offset = bone - root;
+    if (glm::length(offset) > 500.f)
+        return;
+
+    const float extraYaw = WrapPi(NodeHeading(pBone) - NodeHeading(pRoot));
+    const bool cBoneHome = glm::length(offset) < 2.f && std::abs(extraYaw) < 0.02f;
+
+    // Only paired animations: walking turns and idles also turn the bone a little and must be left alone. A pair starts with
+    // bIsSynced and ends when the bone is back on the actor, a few frames after bIsSynced drops.
+    static BSFixedString s_isSynced("bIsSynced");
+    bool isSynced = false;
+    apActor->animationGraphHolder.GetVariableBool(&s_isSynced, &isSynced);
+    if (isSynced)
+        aInterpolation.IsInPairedAnimation = true;
+    else if (cBoneHome)
+        aInterpolation.IsInPairedAnimation = false;
+    if (cBoneHome || !aInterpolation.IsInPairedAnimation)
+        return;
+
+    // Turn the actor back by the bone's extra turn, and turn the bone's offset with it, so the body lands on the network pose.
+    const float rootYaw = NodeHeading(pRoot);
+    const float yaw = WrapPi(aInterpolation.Yaw - extraYaw);
+    const float d = yaw - rootYaw;
+    const glm::vec3 turned(offset.x * std::cos(d) + offset.y * std::sin(d), -offset.x * std::sin(d) + offset.y * std::cos(d), offset.z);
+    apActor->ForcePosition(aInterpolation.Position - turned);
+    apActor->SetRotation(apActor->rotation.x, apActor->rotation.y, yaw);
+}
+} // namespace
+
 void CharacterService::RunRemoteUpdates() noexcept
 {
     // Each remote actor is played back on its owner's timeline, only as far behind as its snapshots need, see PlaybackClock.
@@ -1959,6 +2246,7 @@ void CharacterService::RunRemoteUpdates() noexcept
         }
 
         InterpolationSystem::Update(pActor, interpolationComponent, cNow);
+        CancelPairRootMotion(pActor, interpolationComponent);
     }
 
     auto animatedView = m_world.view<RemoteComponent, RemoteAnimationComponent, InterpolationComponent, FormIdComponent>();
