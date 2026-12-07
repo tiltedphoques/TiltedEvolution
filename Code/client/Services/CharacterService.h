@@ -1,6 +1,5 @@
 #pragma once
-#include <unordered_map>
-#include <unordered_set>
+#include <mutex>
 #include "Structs/Inventory.h"
 #include "Structs/ActorData.h"
 
@@ -29,6 +28,7 @@ struct NotifyAddTarget;
 struct ProjectileLaunchedEvent;
 struct NotifyProjectileLaunch;
 struct MountEvent;
+struct DismountEvent;
 struct NotifyMount;
 struct InitPackageEvent;
 struct NotifyNewPackage;
@@ -75,6 +75,7 @@ struct CharacterService
     void OnOwnershipTransfer(const NotifyOwnershipTransfer& acMessage) noexcept;
     void OnRemoveCharacter(const NotifyRemoveCharacter& acMessage) const noexcept;
     void OnMountEvent(const MountEvent& acEvent) const noexcept;
+    void OnDismountEvent(const DismountEvent& acEvent) const noexcept;
     void OnNotifyMount(const NotifyMount& acMessage) const noexcept;
     void OnInitPackageEvent(const InitPackageEvent& acEvent) const noexcept;
     void OnNotifyNewPackage(const NotifyNewPackage& acMessage) const noexcept;
@@ -91,13 +92,23 @@ struct CharacterService
 
     void ProcessNewEntity(entt::entity aEntity) const noexcept;
 
-    // True when someone other than the rider is already riding the mount, as told by the server
+    // True when someone other than the rider is already riding the mount, as told by the server. Safe off the main thread.
     bool IsMountOccupiedByOther(uint32_t aMountFormId, uint32_t aRiderFormId) const noexcept;
 
 private:
-    void RunMountDismountUpdates() noexcept;
+    void RunPendingMountUpdates() noexcept;
+    // Frees a mount the local rider got off, or never got on, and tells the server
+    void FreeMount(uint32_t aMountId) const noexcept;
+    // Main thread only: rebuilds m_occupiedMountForms from m_occupiedMounts and drops riders that left
+    void RefreshOccupiedMountForms() const noexcept;
     // Mount server id -> rider server id
-    mutable std::unordered_map<uint32_t, uint32_t> m_occupiedMounts;
+    mutable Map<uint32_t, uint32_t> m_occupiedMounts;
+    // Mount server id -> when the local rider started mounting it, until the engine links them (see RunPendingMountUpdates)
+    mutable Map<uint32_t, std::chrono::steady_clock::time_point> m_pendingMounts;
+    // Mount form id -> rider form id, read by HookInitiateMountPackage. The engine reaches InitiateMountPackage (37905) from
+    // the per-actor AI update, which it queues as jobs, so the hook can run off the main thread and must not touch the world.
+    mutable std::mutex m_occupiedMountFormsLock;
+    mutable Map<uint32_t, uint32_t> m_occupiedMountForms;
 
     void MoveActor(const Actor* apActor, const GameId& acWorldSpaceId, const GameId& acCellId, const Vector3_NetQuantize& acPosition) const noexcept;
 
@@ -159,6 +170,7 @@ private:
     entt::scoped_connection m_referenceMovementSnapshotConnection;
     entt::scoped_connection m_actionEventsConnection;
     entt::scoped_connection m_mountConnection;
+    entt::scoped_connection m_dismountConnection;
     entt::scoped_connection m_notifyMountConnection;
     entt::scoped_connection m_initPackageConnection;
     entt::scoped_connection m_newPackageConnection;

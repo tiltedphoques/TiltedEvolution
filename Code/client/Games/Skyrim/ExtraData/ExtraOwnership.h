@@ -4,7 +4,7 @@
 
 struct TESForm;
 
-// Layout from CommonLibSSE-NG (ExtraOwnership): type 0x21, owner right after the BSExtraData header
+// Checked on 1.6.1170: type 0x21 (Address Library ID 12442), owner at 0x10 (constructor, ID 12440)
 struct ExtraOwnership : BSExtraData
 {
     inline static constexpr auto eExtraData = ExtraDataType::Ownership;

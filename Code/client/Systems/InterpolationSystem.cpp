@@ -106,9 +106,10 @@ void InterpolationSystem::Update(Actor* apActor, InterpolationComponent& aInterp
     apActor->ForcePosition(aInterpolationComponent.Position);
     apActor->LoadAnimationVariables(second.Variables);
 
-    // The horse behavior enters and leaves locomotion only on moveStart/moveStop. The owner's engine raises them outside
-    // ActorMediator and remote actors skip the engine update, so derive them from the synced Speed (first float of the descriptor).
-    // STR doesn't forward PairEnd either, which leaves a remote horse parked in its mount state, so send it before moveStart.
+    // The horse behavior enters and leaves locomotion on moveStart/moveStop (ActionMoveStart/ActionMoveStop). Remote horses don't
+    // get them through the action sync (why is not verified), so derive them from the synced Speed (first float of the descriptor).
+    // The engine sends PairEnd straight to the graph (BGSSynchronizedAnimationInstance, 32797), so the action sync never forwards
+    // it and a remote horse stays in its mount state: send it before moveStart.
     if (apActor->GetExtension()->GraphDescriptorHash == AnimationGraphDescriptor_HorseRootBehavior::m_key && !second.Variables.Floats.empty())
     {
         const float cSpeed = second.Variables.Floats[0];
@@ -135,9 +136,8 @@ void InterpolationSystem::Update(Actor* apActor, InterpolationComponent& aInterp
         {
             if (aInterpolationComponent.IsMountMoving)
             {
-                // After mounting, the graph stays in MountSynced/DismountSynced until PairEnd and moveStart is refused there.
-                // The state change only applies on the next graph update, so a refused moveStart is retried on the next
-                // snapshot. shortcut: retries every snapshot while refused, cap it if some state ever never accepts it.
+                // Assumed, the behavior graph wasn't checked: after mounting, moveStart is refused until PairEnd takes
+                // effect on the next graph update, so a refused moveStart is retried on every snapshot until it is accepted.
                 BSFixedString pairEnd("PairEnd");
                 apActor->SendAnimationEvent(&pairEnd);
                 BSFixedString moveStart("moveStart");
