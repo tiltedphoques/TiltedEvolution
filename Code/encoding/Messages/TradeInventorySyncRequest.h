@@ -17,5 +17,7 @@ struct TradeInventorySyncRequest final : ClientMessage
     void SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept override;
     void DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept override;
 
+    [[nodiscard]] bool FitsDecodeLimits() const noexcept;
+
     Vector<Inventory::Entry> Entries;
 };

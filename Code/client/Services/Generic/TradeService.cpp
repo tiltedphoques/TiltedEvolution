@@ -244,12 +244,16 @@ void TradeService::ReleasePreparedPotions() noexcept
 
 void TradeService::SetReady(bool aReady) noexcept
 {
+    if (!m_session.Active)
+        return;
+
     TradeSetReadyRequest request{};
     request.Ready = aReady;
     if (aReady)
     {
         // The server validates the offer against this snapshot; an outdated offer unreadies instead of cancelling.
-        SyncInventory();
+        if (!SyncInventoryOrCancel())
+            return;
         // Accept only partner items this game can rebuild; the rest stay with the partner.
         // Keep prepared potion forms alive through cancellation races until the session ends.
         auto& modSystem = m_world.GetModSystem();
@@ -274,14 +278,21 @@ void TradeService::SetReady(bool aReady) noexcept
     m_transport.Send(request);
 }
 
-void TradeService::SyncInventory() const noexcept
+bool TradeService::SyncInventoryOrCancel() noexcept
 {
-    auto* player = PlayerCharacter::Get();
-    if (!player)
-        return;
-    TradeInventorySyncRequest request{};
-    request.Entries = player->GetInventory().Entries;
-    m_transport.Send(request);
+    if (auto* pPlayer = PlayerCharacter::Get())
+    {
+        TradeInventorySyncRequest request{};
+        request.Entries = pPlayer->GetInventory().Entries;
+        if (request.FitsDecodeLimits() && m_transport.Send(request))
+            return true;
+    }
+
+    // A smaller Ready packet could still reach the server and use its stale inventory.
+    spdlog::warn("[TradeService]: Cannot send the live inventory, cancelling trade with {}", m_session.PartnerId);
+    CancelTrade();
+    ClearSession();
+    return false;
 }
 
 void TradeService::UpdateOffer(const TiltedPhoques::Vector<OfferSelection>& aSelections) noexcept
@@ -394,18 +405,17 @@ void TradeService::OnTradeStarted(const NotifyTradeStarted& acMessage) noexcept
     EmitInviteUpdate(acMessage.PartnerPlayerId, false);
 
     // Offer from the live inventory: enchanted, renamed and brewed items may be missing from the server copy.
-    SyncInventory();
+    if (!SyncInventoryOrCancel())
+        return;
 
     EmitStateToUI();
 }
 
 void TradeService::OnTradeState(const NotifyTradeState& acMessage) noexcept
 {
-    if (!m_session.Active || m_session.PartnerId != acMessage.PartnerPlayerId)
-    {
-        m_session.Active = true;
-        m_session.PartnerId = acMessage.PartnerPlayerId;
-    }
+    // Only NotifyTradeStarted opens a session. An in-flight update must not reopen a cancelled trade.
+    if (!HasActiveSessionWith(acMessage.PartnerPlayerId))
+        return;
 
     m_session.SelfReady = acMessage.SelfReady;
     m_session.PartnerReady = acMessage.PartnerReady;

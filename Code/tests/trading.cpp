@@ -431,6 +431,33 @@ TiltedPhoques::Buffer Prefix(const TiltedPhoques::Buffer& acBuffer, size_t aSize
 }
 } // namespace
 
+TEST_CASE("Trade snapshots respect the receiver's list limits", "[trading][encoding]")
+{
+    TradeInventorySyncRequest request;
+    request.Entries.push_back(FullEntry());
+    REQUIRE(request.FitsDecodeLimits());
+
+    SECTION("Stack count")
+    {
+        request.Entries.resize(Inventory::kMaxEntries);
+        REQUIRE(request.FitsDecodeLimits());
+        request.Entries.emplace_back();
+        CHECK_FALSE(request.FitsDecodeLimits());
+    }
+    SECTION("Effect counts")
+    {
+        auto& item = request.Entries.back();
+        for (auto* pEffects : {&item.EnchantData.Effects, &item.Potion.Effects, &item.PoisonData.Effects})
+        {
+            pEffects->resize(Inventory::kMaxEffects);
+            REQUIRE(request.FitsDecodeLimits());
+            pEffects->emplace_back();
+            CHECK_FALSE(request.FitsDecodeLimits());
+            pEffects->pop_back();
+        }
+    }
+}
+
 TEST_CASE("Inventory entries round trip with every effect list", "[trading][encoding]")
 {
     const auto item = FullEntry();
