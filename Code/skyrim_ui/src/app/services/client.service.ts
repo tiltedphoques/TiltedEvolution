@@ -155,6 +155,7 @@ export class ClientService implements OnDestroy {
       this.onPartyInviteReceived.bind(this),
     );
     skyrimtogether.on('questUpdated', this.onQuestUpdated.bind(this));
+    skyrimtogether.on('timeSkipVote', this.onTimeSkipVote.bind(this));
   }
 
   /**
@@ -189,6 +190,7 @@ export class ClientService implements OnDestroy {
     skyrimtogether.off('partyLeft');
     skyrimtogether.off('partyInviteReceived');
     skyrimtogether.off('questUpdated');
+    skyrimtogether.off('timeSkipVote');
   }
 
   /**
@@ -648,5 +650,14 @@ export class ClientService implements OnDestroy {
     this.zone.run(() => {
       this.questUpdatedChange.next();
     });
+  }
+
+  private onTimeSkipVote(ready: number, required: number) {
+    skyrimtogether.showHudMessage(
+      this.translocoService.translate('SERVICE.TIME_SKIP.READY', {
+        ready,
+        required,
+      }),
+    );
   }
 }

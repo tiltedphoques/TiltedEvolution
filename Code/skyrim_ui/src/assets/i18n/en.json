@@ -183,6 +183,9 @@
     },
     "PARTY_HINT": {
       "MESSAGE": "Want to quest together? Form a party and stay close to share quest progress! Check out our play guide to learn more."
+    },
+    "TIME_SKIP": {
+      "READY": "{{ready}}/{{required}} players are ready to sleep or wait"
     }
   }
 }
