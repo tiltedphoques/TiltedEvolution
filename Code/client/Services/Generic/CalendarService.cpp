@@ -10,6 +10,8 @@
 
 #include <Forms/TESObjectCELL.h>
 #include <Interface/Menus/SleepWaitMenu.h>
+#include <OverlayApp.hpp>
+#include <Services/OverlayService.h>
 #include <PlayerCharacter.h>
 #include <TimeManager.h>
 
@@ -77,7 +79,12 @@ void CalendarService::OnNotifyTimeSkip(const NotifyTimeSkip& acMessage) noexcept
     if (acMessage.ReadyCount < acMessage.RequiredCount)
     {
         if (acMessage.ReadyCount > 0)
-            Utils::ShowHudMessage(String(fmt::format("Waiting for players to sleep or wait ({}/{})", acMessage.ReadyCount, acMessage.RequiredCount)));
+        {
+            auto pArguments = CefListValue::Create();
+            pArguments->SetInt(0, static_cast<int>(acMessage.ReadyCount));
+            pArguments->SetInt(1, static_cast<int>(acMessage.RequiredCount));
+            m_world.GetOverlayService().GetOverlayApp()->ExecuteAsync("timeSkipVote", pArguments);
+        }
         return;
     }
 
@@ -131,6 +138,7 @@ void CalendarService::ToggleGameClock(bool aEnable)
 
 void CalendarService::HandleUpdate(const UpdateEvent& aEvent) noexcept
 {
+    // Left the menu before everyone was ready: 0 hours withdraws this player's vote.
     if (m_timeSkipPending && !SleepWaitMenu::IsOpen())
     {
         m_timeSkipPending = false;

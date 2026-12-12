@@ -177,6 +177,9 @@
     },
     "PARTY_HINT": {
       "MESSAGE": "Willst du gemeinsam questen? Erstelle eine Gruppe und bleib in der Nähe, um euren Quest-Fortschritt zu teilen! Mehr dazu in unserem Spielleitfaden."
+    },
+    "TIME_SKIP": {
+      "READY": "{{ready}}/{{required}} Spieler sind bereit zu schlafen oder zu warten"
     }
   }
 }

@@ -96,6 +96,8 @@ declare namespace SkyrimTogetherTypes {
   type PartyInviteReceivedCallback = (inviterId: number) => void;
 
   type QuestUpdatedCallback = () => void;
+
+  type TimeSkipVoteCallback = (ready: number, required: number) => void;
 }
 
 /** Global Skyrim: Together object. */
@@ -224,6 +226,12 @@ interface SkyrimTogether {
   on(
     event: 'questUpdated',
     callback: SkyrimTogetherTypes.QuestUpdatedCallback,
+  ): void;
+
+  /** Add listener to when players get ready to sleep or wait together. */
+  on(
+    event: 'timeSkipVote',
+    callback: SkyrimTogetherTypes.TimeSkipVoteCallback,
   ): void;
 
   /** Remove listener from when the application is first initialized. */
@@ -361,6 +369,11 @@ interface SkyrimTogether {
     callback?: SkyrimTogetherTypes.QuestUpdatedCallback,
   ): void;
 
+  off(
+    event: 'timeSkipVote',
+    callback?: SkyrimTogetherTypes.TimeSkipVoteCallback,
+  ): void;
+
   /**
    * Connect to server at given address and port.
    *
@@ -449,4 +462,7 @@ interface SkyrimTogether {
    * Open the play guide on the wiki in the default browser.
    */
   openPlayGuide(): void;
+
+  /** Show a message in the game's notification area, top left. */
+  showHudMessage(message: string): void;
 }
