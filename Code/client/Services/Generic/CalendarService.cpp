@@ -41,6 +41,8 @@ CalendarService::CalendarService(World& aWorld, entt::dispatcher& aDispatcher, T
 
 void CalendarService::OnTimeUpdate(const ServerTimeSettings& acMessage) noexcept
 {
+    const bool wasLocked = s_gameClockLocked;
+
     // disable the game clock
     ToggleGameClock(false);
     m_onlineTime.m_timeModel.TimeScale = acMessage.timeModel.TimeScale;
@@ -52,7 +54,8 @@ void CalendarService::OnTimeUpdate(const ServerTimeSettings& acMessage) noexcept
         m_onlineTime.m_timeModel.Month = acMessage.timeModel.Month;
         m_onlineTime.m_timeModel.Year = acMessage.timeModel.Year;
     }
-    else
+    // Start from the player's own date, then keep it: it rolls over with the shared clock and time skips.
+    else if (!wasLocked)
     {
         m_onlineTime.m_timeModel.Day = m_offlineTime.m_timeModel.Day;
         m_onlineTime.m_timeModel.Month = m_offlineTime.m_timeModel.Month;
@@ -79,6 +82,8 @@ void CalendarService::OnNotifyTimeSkip(const NotifyTimeSkip& acMessage) noexcept
     }
 
     m_timeSkipEndDays = TimeData::Get()->GameDaysPassed->f + acMessage.Hours / 24.f;
+    // The resync that follows only sets the hour when calendars aren't synced, so roll the date over here.
+    m_onlineTime.AddHours(acMessage.Hours);
 
     if (m_timeSkipPending)
     {
