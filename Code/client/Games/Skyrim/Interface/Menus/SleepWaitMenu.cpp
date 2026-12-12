@@ -72,6 +72,11 @@ void SleepWaitMenu::Confirm(float aHours) noexcept
         s_pendingHours = aHours;
 }
 
+bool SleepWaitMenu::IsConfirmPending() noexcept
+{
+    return s_pendingHours > 0.f;
+}
+
 static TiltedPhoques::Initializer s_sleepWaitMenuInit(
     []()
     {

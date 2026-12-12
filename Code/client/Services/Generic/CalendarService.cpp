@@ -151,7 +151,8 @@ void CalendarService::HandleUpdate(const UpdateEvent& aEvent) noexcept
 
         m_onlineTime.Update(delta);
 
-        if (IsPlayerSleepingOrWaiting())
+        // The game moves its own clock during the skip, so leave it alone until the skip is over.
+        if (IsPlayerSleepingOrWaiting() || SleepWaitMenu::IsConfirmPending())
             return;
 
         // An interrupted skip still counts in full for timers, like the shared clock that already moved on.
