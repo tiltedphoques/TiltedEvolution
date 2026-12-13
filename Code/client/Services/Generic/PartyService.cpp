@@ -109,6 +109,7 @@ void PartyService::OnDisconnected(const DisconnectedEvent& acEvent) noexcept
 void PartyService::OnPlayerList(const NotifyPlayerList& acPlayerList) noexcept
 {
     m_players = acPlayerList.Players;
+    UpdateConnectedMemberCount();
 }
 
 void PartyService::OnPartyInfo(const NotifyPartyInfo& acPartyInfo) noexcept
@@ -119,6 +120,7 @@ void PartyService::OnPartyInfo(const NotifyPartyInfo& acPartyInfo) noexcept
         m_isLeader = acPartyInfo.IsLeader;
         m_leaderPlayerId = acPartyInfo.LeaderPlayerId;
         m_partyMembers = acPartyInfo.PlayerIds;
+        UpdateConnectedMemberCount();
 
         // TODO: this can be done a bit prettier
         if (m_isLeader)
@@ -159,6 +161,7 @@ void PartyService::OnPartyJoined(const NotifyPartyJoined& acPartyJoined) noexcep
     m_isLeader = acPartyJoined.IsLeader;
     m_leaderPlayerId = acPartyJoined.LeaderPlayerId;
     m_partyMembers = acPartyJoined.PlayerIds;
+    UpdateConnectedMemberCount();
 
     m_world.GetDispatcher().trigger(PartyJoinedEvent(m_isLeader));
 }
@@ -178,4 +181,19 @@ void PartyService::DestroyParty() noexcept
     m_isLeader = false;
     m_leaderPlayerId = -1;
     m_partyMembers.clear();
+    UpdateConnectedMemberCount();
+}
+
+void PartyService::UpdateConnectedMemberCount() noexcept
+{
+    const uint32_t cLocalId = m_transport.GetLocalPlayerId();
+
+    uint32_t count = 1;
+    for (auto it = m_partyMembers.begin(); it != m_partyMembers.end(); ++it)
+    {
+        if (*it != cLocalId && m_players.contains(*it) && std::find(m_partyMembers.begin(), it, *it) == it)
+            ++count;
+    }
+
+    m_connectedMemberCount.store(count, std::memory_order_relaxed);
 }
