@@ -155,6 +155,7 @@ void CharacterService::ReconcileActorData(
         const Inventory currentInventory = apActor->GetActorInventory();
         if (currentInventory.Entries != inventory.Entries || currentInventory.CurrentMagicEquipment != inventory.CurrentMagicEquipment)
             apActor->SetActorInventory(inventory);
+        OnInventoryApplied(apActor, inventory, acActorData.IsDead);
     }
 
     if (apActor->IsDead() != acActorData.IsDead)
@@ -275,6 +276,7 @@ void CharacterService::OnActorRemoved(const ActorRemovedEvent& acEvent) noexcept
         pActor->GetExtension()->Reconciliation = ActorExtension::ReconciliationStage::None;
 
     m_pendingLeveledConforms.erase(acEvent.FormId);
+    m_conformedInventories.erase(acEvent.FormId);
 
     auto view = m_world.view<FormIdComponent>();
     const auto entityIt = std::find_if(view.begin(), view.end(), [view, formId = acEvent.FormId](auto aEntity) { return view.get<FormIdComponent>(aEntity).Id == formId; });
@@ -370,6 +372,7 @@ void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEve
     }
 
     m_pendingLeveledConforms.clear();
+    m_conformedInventories.clear();
 }
 
 void CharacterService::OnAssignCharacter(const AssignCharacterResponse& acMessage) noexcept
@@ -1784,6 +1787,49 @@ void CharacterService::ApplyLeveledNpcPick(Actor* apActor, const GameId& acPickI
     m_pendingLeveledConforms[apActor->formID] = cPickId;
 }
 
+void CharacterService::OnInventoryApplied(const Actor* apActor, const Inventory& acInventory, const bool aIsDead) noexcept
+{
+    if (const auto it = m_conformedInventories.find(apActor->formID); it != m_conformedInventories.end())
+        it.value() = {acInventory, aIsDead};
+}
+
+void CharacterService::OnInventoryItemApplied(const Actor* apActor, const Inventory::Entry& acItem) noexcept
+{
+    const auto it = m_conformedInventories.find(apActor->formID);
+    if (it == m_conformedInventories.end())
+        return;
+
+    // The local player may have already taken it from their copy of the loot
+    auto& content = it.value().Content;
+    const bool cHasItem = std::any_of(content.Entries.begin(), content.Entries.end(), [&acItem](const auto& acEntry) { return acEntry.CanBeMerged(acItem); });
+    if (acItem.Count > 0 || cHasItem)
+        content.AddOrRemoveEntry(acItem);
+}
+
+// The rebuilt base brings its own copy of the gear the actor was already given, so corpses had everything twice
+void CharacterService::RestoreConformedInventory(Actor* apActor) noexcept
+{
+    const auto it = m_conformedInventories.find(apActor->formID);
+    if (it == m_conformedInventories.end())
+        return;
+
+    const ConformedInventory cPrevious = it->second;
+    m_conformedInventories.erase(it);
+
+    // It got its death items in the meantime
+    if (apActor->IsDead() != cPrevious.IsDead || apActor->GetActorInventory() == cPrevious.Content)
+        return;
+
+    // Keep the hooks from sending this, the server already has this inventory
+    auto* pExtension = apActor->GetExtension();
+    const bool cIsRemote = pExtension->IsRemote();
+    pExtension->SetRemote(true);
+    apActor->SetActorInventory(cPrevious.Content);
+    pExtension->SetRemote(cIsRemote);
+
+    spdlog::info("Restored the inventory of conformed actor {:X}", apActor->formID);
+}
+
 void CharacterService::ProcessLeveledConforms() noexcept
 {
     using ReconciliationStage = ActorExtension::ReconciliationStage;
@@ -1808,6 +1854,7 @@ void CharacterService::ProcessLeveledConforms() noexcept
             if (pActor)
                 pActor->GetExtension()->Reconciliation = ReconciliationStage::None;
 
+            m_conformedInventories.erase(it->first);
             it = m_pendingLeveledConforms.erase(it);
             continue;
         }
@@ -1820,6 +1867,7 @@ void CharacterService::ProcessLeveledConforms() noexcept
             {
                 spdlog::info("Abandoning leveled NPC reconciliation for actor {:X} because its cell is not attached, pick: {:X}, cell state: {}, disabled: {}",
                     it->first, cPickFormId, pCell ? static_cast<int>(pCell->cellState) : -1, pActor->IsDisabled());
+                RestoreConformedInventory(pActor);
                 stage = ReconciliationStage::None;
                 it = m_pendingLeveledConforms.erase(it);
                 continue;
@@ -1834,6 +1882,7 @@ void CharacterService::ProcessLeveledConforms() noexcept
             if (pActor->baseForm && pActor->baseForm->IsTemporary() && pActor->GetLeveledPick() == pPick)
             {
                 spdlog::info("Completed leveled NPC reconciliation for actor {:X}, base: {:X}, pick: {:X}", it->first, pActor->baseForm->formID, cPickFormId);
+                RestoreConformedInventory(pActor);
                 stage = ReconciliationStage::None;
                 it = m_pendingLeveledConforms.erase(it);
                 continue;
@@ -1853,8 +1902,13 @@ void CharacterService::ProcessLeveledConforms() noexcept
                 continue;
             }
 
+            // After a second rebuild in a row, the first inventory is the right one
+            if (m_conformedInventories.find(it->first) == m_conformedInventories.end())
+                m_conformedInventories[it->first] = {pActor->GetActorInventory(), pActor->IsDead()};
+
             if (!LeveledNpcSystem::ApplyPick(pActor, pPick))
             {
+                m_conformedInventories.erase(it->first);
                 spdlog::warn("Could not rebuild leveled actor {:X} from its original base and pick {:X}, keeping local base", it->first, cPickFormId);
             pActor->EnableImpl();
                 stage = ReconciliationStage::None;
@@ -2026,6 +2080,7 @@ void CharacterService::RunRemoteUpdates() noexcept
         const auto& inventory = m_world.ctx().at<InventoryService>().SelectLoot(
             pActor, waitingFor3D.SpawnRequest.ServerId, waitingFor3D.SpawnRequest.IsDead, waitingFor3D.SpawnRequest.InventoryContent);
         pActor->SetActorInventory(inventory);
+        OnInventoryApplied(pActor, inventory, waitingFor3D.SpawnRequest.IsDead);
         pActor->SetFactions(waitingFor3D.SpawnRequest.FactionsContent);
 
         const auto& inventoryEntries = inventory.Entries;

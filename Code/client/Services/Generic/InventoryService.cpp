@@ -1,4 +1,5 @@
 #include <Services/InventoryService.h>
+#include <Services/CharacterService.h>
 
 #include <Messages/RequestObjectInventoryChanges.h>
 #include <Messages/NotifyObjectInventoryChanges.h>
@@ -319,6 +320,7 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
         }
 
         ApplySharedLootChange(GetLootKey(pActor, acMessage.ServerId), acMessage.Item);
+        m_world.GetCharacterService().OnInventoryItemApplied(pActor, acMessage.Item);
 
         ScopedInventoryOverride _;
 
@@ -462,10 +464,17 @@ void InventoryService::ApplyRemoteInventory(World& aWorld, const entt::entity aE
 
     const auto* pFormIdComponent = aWorld.try_get<FormIdComponent>(aEntity);
     Actor* pActor = pFormIdComponent ? Cast<Actor>(TESForm::GetById(pFormIdComponent->Id)) : nullptr;
-    if (!pActor || !pActor->GetNiNode())
+    if (!pActor)
         return;
 
     const auto& inventory = aWorld.ctx().at<InventoryService>().SelectLoot(pActor, Utils::GetServerId(aEntity).value_or(0), pActor->IsDead(), acInventory);
+
+    // An actor that is being rebuilt has no 3D, but still needs this inventory afterwards
+    aWorld.GetCharacterService().OnInventoryApplied(pActor, inventory, pActor->IsDead());
+
+    if (!pActor->GetNiNode())
+        return;
+
     const Inventory currentInventory = pActor->GetActorInventory();
     if (currentInventory.Entries != inventory.Entries || currentInventory.CurrentMagicEquipment != inventory.CurrentMagicEquipment)
         pActor->SetActorInventory(inventory);
