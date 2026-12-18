@@ -42,6 +42,11 @@ InventoryService::InventoryService(World& aWorld, entt::dispatcher& aDispatcher,
     m_inventorySnapshotConnection = m_dispatcher.sink<NotifyInventorySnapshot>().connect<&InventoryService::OnNotifyInventorySnapshot>(this);
 }
 
+static bool IsContainer(const TESObjectREFR* apObject) noexcept
+{
+    return apObject->baseForm && apObject->baseForm->formType == FormType::Container;
+}
+
 void InventoryService::OnUpdate(const UpdateEvent& acUpdateEvent) noexcept
 {
     RunWeaponStateUpdates();
@@ -76,6 +81,13 @@ void InventoryService::OnInventoryChangeEvent(const InventoryChangeEvent& acEven
     }
     else
     {
+        if (m_world.GetServerSettings().PersonalContainerLoot)
+        {
+            const auto* pObject = Cast<TESObjectREFR>(TESForm::GetById(acEvent.FormId));
+            if (!pObject || IsContainer(pObject))
+                return;
+        }
+
         const std::optional<uint32_t> serverIdRes = Utils::GetServerId(*iter);
         if (!serverIdRes)
         {
@@ -189,6 +201,9 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
 
     TESObjectREFR* pObject = Utils::GetByServerId<TESObjectREFR>(acMessage.ServerId);
     if (!pObject)
+        return;
+
+    if (m_world.GetServerSettings().PersonalContainerLoot && IsContainer(pObject))
         return;
 
     ScopedInventoryOverride _;
