@@ -25,6 +25,7 @@ public:
     ObjectService(World&, entt::dispatcher&, TransportService&);
 
 private:
+    bool IsPersonalContainer(const TESObjectREFR* apObject) const noexcept;
     void OnDisconnected(const DisconnectedEvent&) noexcept;
     void OnCellChange(const CellChangeEvent&) noexcept;
     void OnAssignObjectsResponse(const AssignObjectsResponse&) noexcept;

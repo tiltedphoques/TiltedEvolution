@@ -176,7 +176,7 @@ void ObjectService::OnCellChange(const CellChangeEvent& acEvent) noexcept
             objectData.CurrentLockData.LockLevel = pLock->lockLevel;
         }
 
-        if (pObject->baseForm->formType == FormType::Container)
+        if (!m_world.GetServerSettings().PersonalContainerLoot && pObject->baseForm->formType == FormType::Container)
             objectData.CurrentInventory = pObject->GetInventory();
 
         request.Objects.push_back(objectData);
@@ -218,7 +218,7 @@ void ObjectService::OnAssignObjectsResponse(const AssignObjectsResponse& acMessa
             pObject->LockChange();
         }
 
-        if (pObject->baseForm->formType == FormType::Container)
+        if (!m_world.GetServerSettings().PersonalContainerLoot && pObject->baseForm->formType == FormType::Container)
         {
             Inventory currentInventory = pObject->GetInventory();
 
@@ -248,6 +248,12 @@ entt::entity ObjectService::CreateObjectEntity(const uint32_t acFormId, const ui
     return entity;
 }
 
+// What is in them only matters to the player who opens them. Locks are still synced.
+bool ObjectService::IsPersonalContainer(const TESObjectREFR* apObject) const noexcept
+{
+    return m_world.GetServerSettings().PersonalContainerLoot && apObject->baseForm && apObject->baseForm->formType == FormType::Container;
+}
+
 void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
 {
     if (acEvent.ActivateFlag)
@@ -256,6 +262,9 @@ void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
     }
 
     if (!m_transport.IsConnected())
+        return;
+
+    if (IsPersonalContainer(acEvent.pObject))
         return;
 
     if (Lock* pLock = acEvent.pObject->GetLock())
@@ -320,6 +329,9 @@ void ObjectService::OnActivateNotify(const NotifyActivate& acMessage) noexcept
         spdlog::error("Failed to retrieve object to activate.");
         return;
     }
+
+    if (IsPersonalContainer(pObject))
+        return;
 
     if (pObject->baseForm->formType == FormType::Door)
     {
