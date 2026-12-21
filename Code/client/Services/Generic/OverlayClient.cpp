@@ -82,6 +82,8 @@ bool OverlayClient::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser, CefR
             ProcessToggleDebugUI();
         else if (eventName == "openPlayGuide")
             ProcessOpenPlayGuide();
+        else if (eventName == "showHudMessage")
+            ProcessShowHudMessage(eventArgs);
 
         return true;
     }
@@ -155,6 +157,13 @@ void OverlayClient::ProcessToggleDebugUI()
 void OverlayClient::ProcessOpenPlayGuide()
 {
     ShellExecuteW(nullptr, L"open", LR"(https://wiki.tiltedphoques.com/tilted-online/general-information/playguide)", nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void OverlayClient::ProcessShowHudMessage(CefRefPtr<CefListValue> aEventArgs)
+{
+    // Lets the UI show text it translated in the game's own notification area.
+    String message(aEventArgs->GetString(0).ToString());
+    World::Get().GetRunner().Queue([message]() { Utils::ShowHudMessage(message); });
 }
 
 void OverlayClient::SetUIVisible(bool aVisible) noexcept

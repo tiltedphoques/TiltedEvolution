@@ -317,6 +317,10 @@ export class SkyrimtogetherMock extends EventEmitter implements SkyrimTogether {
     );
   }
 
+  showHudMessage(message: string): void {
+    console.info(`HUD: ${message}`);
+  }
+
   mockQuestUpdate() {
     this.emit('questUpdated');
   }
