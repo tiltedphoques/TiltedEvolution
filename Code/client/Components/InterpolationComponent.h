@@ -26,6 +26,8 @@ struct InterpolationComponent
     List<TimePoint> TimePoints;
     // Last displayed position
     glm::vec3 Position;
+    // Last displayed heading (rotation z)
+    float Yaw{};
 
     PlaybackClock Clock;
 
@@ -33,4 +35,10 @@ struct InterpolationComponent
     glm::vec3 PositionError{};
     bool IsExtrapolating{false};
     bool HasNewTimePoint{false};
+    // The horse graph only runs its legs between moveStart and moveStop, see InterpolationSystem
+    bool IsMountMoving{false};
+    // Tick the horse's Speed first dropped below the stop threshold, 0 while it didn't
+    uint64_t MountLowSpeedSince{0};
+    // A paired animation (mounting) is moving the root bone away from the actor, see CancelPairRootMotion in CharacterService
+    bool IsInPairedAnimation{false};
 };
