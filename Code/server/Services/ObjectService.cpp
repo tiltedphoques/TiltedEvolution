@@ -162,8 +162,8 @@ void ObjectService::OnLockChange(const PacketEvent<LockChangeRequest>& acMessage
         if (pPlayer == acMessage.pPlayer)
             continue;
 
-        if (pPlayer->GetCellComponent().Cell == acMessage.Packet.CellId)
-            pPlayer->Send(notifyLockChange);
+        // Shops lock and unlock while the other players are elsewhere, e.g. on the other side of the door
+        pPlayer->Send(notifyLockChange);
     }
 }
 
