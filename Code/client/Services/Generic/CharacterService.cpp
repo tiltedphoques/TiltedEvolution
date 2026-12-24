@@ -151,9 +151,10 @@ void CharacterService::ReconcileActorData(
 
     if (aApplyInventory)
     {
+        const auto& inventory = m_world.ctx().at<InventoryService>().SelectLoot(apActor, Utils::GetServerId(aEntity).value_or(0), acActorData.IsDead, acActorData.InitialInventory);
         const Inventory currentInventory = apActor->GetActorInventory();
-        if (currentInventory.Entries != acActorData.InitialInventory.Entries || currentInventory.CurrentMagicEquipment != acActorData.InitialInventory.CurrentMagicEquipment)
-            apActor->SetActorInventory(acActorData.InitialInventory);
+        if (currentInventory.Entries != inventory.Entries || currentInventory.CurrentMagicEquipment != inventory.CurrentMagicEquipment)
+            apActor->SetActorInventory(inventory);
     }
 
     if (apActor->IsDead() != acActorData.IsDead)
@@ -336,6 +337,8 @@ void CharacterService::OnConnected(const ConnectedEvent& acConnectedEvent) const
 
 void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEvent) const noexcept
 {
+    m_world.ctx().at<InventoryService>().ResetLoot();
+
     auto remoteView = m_world.view<FormIdComponent, RemoteComponent>();
     for (auto entity : remoteView)
     {
@@ -442,6 +445,9 @@ void CharacterService::OnAssignCharacter(const AssignCharacterResponse& acMessag
     actorData.IsDead = acMessage.IsDead;
     actorData.IsWeaponDrawn = acMessage.IsWeaponDrawn;
 
+    if (acMessage.PlayerId == 0)
+        m_world.ctx().at<InventoryService>().RestoreCorpse(pActor, acMessage.ServerId, acMessage.IsDead, acMessage.CurrentInventory);
+
     if (acMessage.Owner)
     {
         spdlog::info("Received local actor, form id: {:X}", pActor->formID);
@@ -473,8 +479,13 @@ void CharacterService::OnAssignCharacter(const AssignCharacterResponse& acMessag
 
         // The hooks can't send inventory changes without a LocalComponent, so anything that changed while the request was
         // in flight (e.g. the outfit being equipped as the actor loads) is missing on the server. Send the whole inventory.
-        const Inventory currentInventory = pActor->GetActorInventory();
-        if (currentInventory.Entries != acMessage.CurrentInventory.Entries || currentInventory.CurrentMagicEquipment != acMessage.CurrentInventory.CurrentMagicEquipment)
+        // Loot taken from a personal corpse isn't such a change.
+        const auto& inventoryService = m_world.ctx().at<InventoryService>();
+        const auto* pShared = inventoryService.SharedLoot(pActor);
+        const Inventory currentInventory = pShared ? *pShared : pActor->GetActorInventory();
+        const bool cIsPrivate = !pShared && inventoryService.HasPrivateLoot(pActor, acMessage.ServerId);
+        if (!cIsPrivate &&
+            (currentInventory.Entries != acMessage.CurrentInventory.Entries || currentInventory.CurrentMagicEquipment != acMessage.CurrentInventory.CurrentMagicEquipment))
         {
             spdlog::info("Inventory of local actor {:X} changed while its assignment was in flight, sending it to the server", pActor->formID);
 
@@ -639,6 +650,9 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage) 
     }
 
     spdlog::info("CharacterSpawnRequest, server id: {:X}, form id: {:X}, dead: {}", acMessage.ServerId, pActor->formID, acMessage.IsDead);
+
+    if (!acMessage.IsPlayer && !pActor->IsTemporary())
+        m_world.ctx().at<InventoryService>().RestoreCorpse(pActor, acMessage.ServerId, acMessage.IsDead, acMessage.InventoryContent);
 
     // Pending reconciliation re-enables the actor after applying the owner's pick.
     if (pActor->IsDisabled() && pActor->GetExtension()->Reconciliation != ActorExtension::ReconciliationStage::WaitingForDisable)
@@ -1714,7 +1728,8 @@ ActorData CharacterService::BuildActorData(Actor* apActor) const noexcept
 {
     ActorData actorData{};
     actorData.InitialActorValues = apActor->GetEssentialActorValues();
-    actorData.InitialInventory = apActor->GetActorInventory();
+    const auto* pShared = m_world.ctx().at<InventoryService>().SharedLoot(apActor);
+    actorData.InitialInventory = pShared ? *pShared : apActor->GetActorInventory();
     actorData.IsDead = apActor->IsDead();
     actorData.IsWeaponDrawn = apActor->actorState.IsWeaponFullyDrawn();
 
@@ -2008,10 +2023,12 @@ void CharacterService::RunRemoteUpdates() noexcept
 
         // By now, the actor has materialized in the world and is ready for further setup
 
-        pActor->SetActorInventory(waitingFor3D.SpawnRequest.InventoryContent);
+        const auto& inventory = m_world.ctx().at<InventoryService>().SelectLoot(
+            pActor, waitingFor3D.SpawnRequest.ServerId, waitingFor3D.SpawnRequest.IsDead, waitingFor3D.SpawnRequest.InventoryContent);
+        pActor->SetActorInventory(inventory);
         pActor->SetFactions(waitingFor3D.SpawnRequest.FactionsContent);
 
-        const auto& inventoryEntries = waitingFor3D.SpawnRequest.InventoryContent.Entries;
+        const auto& inventoryEntries = inventory.Entries;
         for (const auto& change : waitingFor3D.PendingEquipmentChanges)
         {
             // Items removed again before the 3D loaded are gone from the inventory, don't equip them back
