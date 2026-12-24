@@ -124,9 +124,13 @@ void ObjectService::OnActivate(const PacketEvent<ActivateRequest>& acMessage) co
     notifyActivate.ActivatorId = acMessage.Packet.ActivatorId;
     notifyActivate.PreActivationOpenState = acMessage.Packet.PreActivationOpenState;
 
+    // Only for what players do themselves, not for their NPCs
+    const auto character = acMessage.pPlayer->GetCharacter();
+    notifyActivate.CatchUp = acMessage.Packet.CatchUp && character && World::ToInteger(*character) == acMessage.Packet.ActivatorId;
+
     for (auto pPlayer : m_world.GetPlayerManager())
     {
-        if (pPlayer != acMessage.pPlayer && pPlayer->GetCellComponent().Cell == acMessage.Packet.CellId)
+        if (pPlayer != acMessage.pPlayer && (notifyActivate.CatchUp || pPlayer->GetCellComponent().Cell == acMessage.Packet.CellId))
         {
             pPlayer->Send(notifyActivate);
         }

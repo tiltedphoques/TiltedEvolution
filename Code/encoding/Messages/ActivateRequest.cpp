@@ -6,6 +6,7 @@ void ActivateRequest::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const
     CellId.Serialize(aWriter);
     Serialization::WriteVarInt(aWriter, ActivatorId);
     aWriter.WriteBits(PreActivationOpenState, 8);
+    Serialization::WriteBool(aWriter, CatchUp);
 }
 
 void ActivateRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept
@@ -18,4 +19,5 @@ void ActivateRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noe
     uint64_t preActivationOpenState = 0;
     aReader.ReadBits(preActivationOpenState, 8);
     PreActivationOpenState = preActivationOpenState & 0xFF;
+    CatchUp = Serialization::ReadBool(aReader);
 }
