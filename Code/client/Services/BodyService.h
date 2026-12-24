@@ -12,7 +12,6 @@ struct DisconnectedEvent;
 
 struct NotifyBodyShape;
 struct NotifyNpcBodyShape;
-struct NotifyInventoryChanges;
 struct NotifyInventorySnapshot;
 struct NotifyEquipmentChanges;
 
@@ -37,7 +36,6 @@ private:
     void OnDisconnected(const DisconnectedEvent&) noexcept;
     void OnNotifyBodyShape(const NotifyBodyShape& acMessage) const noexcept;
     void OnNotifyNpcBodyShape(const NotifyNpcBodyShape& acMessage) noexcept;
-    void OnNotifyInventoryChanges(const NotifyInventoryChanges& acMessage) const noexcept;
     void OnNotifyInventorySnapshot(const NotifyInventorySnapshot& acMessage) const noexcept;
     void OnNotifyEquipmentChanges(const NotifyEquipmentChanges& acMessage) const noexcept;
 
@@ -60,7 +58,6 @@ private:
     entt::scoped_connection m_disconnectedConnection;
     entt::scoped_connection m_bodyShapeConnection;
     entt::scoped_connection m_npcBodyShapeConnection;
-    entt::scoped_connection m_inventoryChangesConnection;
     entt::scoped_connection m_inventorySnapshotConnection;
     entt::scoped_connection m_equipmentChangesConnection;
 };

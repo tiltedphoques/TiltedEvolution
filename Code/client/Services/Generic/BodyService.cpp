@@ -8,7 +8,6 @@
 
 #include <Messages/NotifyBodyShape.h>
 #include <Messages/NotifyEquipmentChanges.h>
-#include <Messages/NotifyInventoryChanges.h>
 #include <Messages/NotifyInventorySnapshot.h>
 #include <Messages/NotifyNpcBodyShape.h>
 #include <Messages/RequestBodyShape.h>
@@ -98,7 +97,6 @@ BodyService::BodyService(World& aWorld, entt::dispatcher& aDispatcher, Transport
     m_disconnectedConnection = aDispatcher.sink<DisconnectedEvent>().connect<&BodyService::OnDisconnected>(this);
     m_bodyShapeConnection = aDispatcher.sink<NotifyBodyShape>().connect<&BodyService::OnNotifyBodyShape>(this);
     m_npcBodyShapeConnection = aDispatcher.sink<NotifyNpcBodyShape>().connect<&BodyService::OnNotifyNpcBodyShape>(this);
-    m_inventoryChangesConnection = aDispatcher.sink<NotifyInventoryChanges>().connect<&BodyService::OnNotifyInventoryChanges>(this);
     m_inventorySnapshotConnection = aDispatcher.sink<NotifyInventorySnapshot>().connect<&BodyService::OnNotifyInventorySnapshot>(this);
     m_equipmentChangesConnection = aDispatcher.sink<NotifyEquipmentChanges>().connect<&BodyService::OnNotifyEquipmentChanges>(this);
 }
@@ -289,11 +287,6 @@ void BodyService::OnNotifyNpcBodyShape(const NotifyNpcBodyShape& acMessage) noex
     }
 }
 
-void BodyService::OnNotifyInventoryChanges(const NotifyInventoryChanges& acMessage) const noexcept
-{
-    QueueRefresh(acMessage.ServerId);
-}
-
 void BodyService::OnNotifyInventorySnapshot(const NotifyInventorySnapshot& acMessage) const noexcept
 {
     QueueRefresh(acMessage.ServerId);
@@ -301,7 +294,10 @@ void BodyService::OnNotifyInventorySnapshot(const NotifyInventorySnapshot& acMes
 
 void BodyService::OnNotifyEquipmentChanges(const NotifyEquipmentChanges& acMessage) const noexcept
 {
-    QueueRefresh(acMessage.ServerId);
+    const uint32_t cItemId = m_world.GetModSystem().GetGameId(acMessage.ItemId);
+    const auto* pItem = TESForm::GetById(cItemId);
+    if (pItem && pItem->formType == FormType::Armor)
+        QueueRefresh(acMessage.ServerId);
 }
 
 // New armor comes with a new model, which needs the sliders too
