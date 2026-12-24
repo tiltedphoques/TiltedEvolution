@@ -2,6 +2,7 @@
 
 #include <Events/PacketEvent.h>
 #include <Structs/ActorData.h>
+#include <Structs/GameId.h>
 
 struct UpdateEvent;
 struct CharacterInteriorCellChangeEvent;
@@ -79,7 +80,15 @@ protected:
     void ProcessFactionsChanges() const noexcept;
 
 private:
+    /**
+     * @brief Keeps the loot of a placed corpse that is about to be removed, so whoever returns first doesn't replace it with what they left on it.
+     */
+    void RememberCorpseLoot(entt::entity aEntity) const noexcept;
+
     World& m_world;
+
+    // Written from const event handlers. Only used with personal corpse loot.
+    mutable TiltedPhoques::Map<GameId, Inventory> m_corpseLoot{};
 
     entt::scoped_connection m_updateConnection;
     entt::scoped_connection m_exteriorCellChangeEventConnection;

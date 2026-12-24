@@ -1,4 +1,5 @@
 #include <Services/ObjectService.h>
+#include <Services/InventoryService.h>
 
 #include <World.h>
 #include <Events/DisconnectedEvent.h>
@@ -250,12 +251,23 @@ entt::entity ObjectService::CreateObjectEntity(const uint32_t acFormId, const ui
 
 void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
 {
+    auto& inventoryService = m_world.ctx().at<InventoryService>();
+    auto* pActor = Cast<Actor>(acEvent.pObject);
+    const bool cIsPersonalCorpse = m_transport.IsConnected() && inventoryService.IsPersonalCorpse(pActor);
+    // Remember what the others see before the player takes anything
+    if (cIsPersonalCorpse)
+        inventoryService.OpenCorpse(pActor);
+
     if (acEvent.ActivateFlag)
     {
         acEvent.pObject->Activate(acEvent.pActivator, acEvent.Unk1, acEvent.pObjectToGet, acEvent.Count, acEvent.DefaultProcessing);
     }
 
     if (!m_transport.IsConnected())
+        return;
+
+    // Opening it only matters to the player who does it
+    if (cIsPersonalCorpse)
         return;
 
     if (Lock* pLock = acEvent.pObject->GetLock())
@@ -320,6 +332,9 @@ void ObjectService::OnActivateNotify(const NotifyActivate& acMessage) noexcept
         spdlog::error("Failed to retrieve object to activate.");
         return;
     }
+
+    if (m_world.ctx().at<InventoryService>().IsPersonalCorpse(Cast<Actor>(pObject)))
+        return;
 
     if (pObject->baseForm->formType == FormType::Door)
     {

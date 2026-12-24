@@ -1,4 +1,5 @@
 #include <Services/InventoryService.h>
+#include <Services/CharacterService.h>
 
 #include <Messages/RequestObjectInventoryChanges.h>
 #include <Messages/NotifyObjectInventoryChanges.h>
@@ -42,6 +43,130 @@ InventoryService::InventoryService(World& aWorld, entt::dispatcher& aDispatcher,
     m_inventorySnapshotConnection = m_dispatcher.sink<NotifyInventorySnapshot>().connect<&InventoryService::OnNotifyInventorySnapshot>(this);
 }
 
+static uint64_t GetTemporaryLootKey(uint32_t aServerId) noexcept
+{
+    return (uint64_t{1} << 32) | aServerId;
+}
+
+static uint64_t GetLootKey(const Actor* apActor, uint32_t aServerId) noexcept
+{
+    return apActor->IsTemporary() ? GetTemporaryLootKey(aServerId) : apActor->formID;
+}
+
+bool InventoryService::CanHavePersonalLoot(Actor* apActor) const noexcept
+{
+    if (!m_world.GetServerSettings().PersonalCorpseLoot || !apActor || apActor == PlayerCharacter::Get())
+        return false;
+
+    const auto* pExtension = apActor->GetExtension();
+    return pExtension && !pExtension->IsPlayer();
+}
+
+bool InventoryService::IsPersonalCorpse(Actor* apActor) const noexcept
+{
+    return CanHavePersonalLoot(apActor) && apActor->IsDead();
+}
+
+bool InventoryService::HasPrivateLoot(Actor* apActor, uint32_t aServerId) const noexcept
+{
+    if (!IsPersonalCorpse(apActor))
+        return false;
+
+    const auto it = m_loot.find(GetLootKey(apActor, aServerId));
+    return it != m_loot.end() && it->second.Remaining;
+}
+
+void InventoryService::ForgetLoot(Actor* apActor, uint32_t aServerId) noexcept
+{
+    m_loot.erase(GetLootKey(apActor, aServerId));
+}
+
+void InventoryService::ApplySharedLootChange(uint64_t aLootKey, const Inventory::Entry& acItem) noexcept
+{
+    if (const auto it = m_loot.find(aLootKey); it != m_loot.end())
+        it.value().ApplySharedChange(acItem);
+}
+
+void InventoryService::RestoreCorpse(Actor* apActor, uint32_t aServerId, bool aServerDead, const Inventory& acShared) noexcept
+{
+    if (!CanHavePersonalLoot(apActor))
+        return;
+
+    if (!aServerDead || !apActor->IsDead())
+    {
+        ForgetLoot(apActor, aServerId);
+        return;
+    }
+
+    auto& loot = m_loot[GetLootKey(apActor, aServerId)];
+    if (loot.Remaining)
+        return;
+
+    // An empty corpse was looted before saving, so it must not be refilled
+    loot.Remaining = apActor->GetActorInventory();
+    loot.Shared = acShared;
+
+    spdlog::info("Keeping the saved loot of corpse {:X}, server id: {:X}", apActor->formID, aServerId);
+}
+
+void InventoryService::RestoreLoadedCorpses() noexcept
+{
+    if (!m_transport.IsConnected() || !m_world.GetServerSettings().PersonalCorpseLoot)
+        return;
+
+    // Loading a save in the same cell doesn't always assign the actors again
+    const auto view = m_world.view<FormIdComponent>();
+    for (const auto entity : view)
+    {
+        if (!m_world.any_of<LocalComponent, RemoteComponent>(entity))
+            continue;
+
+        auto* pActor = Cast<Actor>(TESForm::GetById(view.get<FormIdComponent>(entity).Id));
+        if (!IsPersonalCorpse(pActor) || pActor->IsTemporary() || pActor->IsStillLoading() || !pActor->GetNiNode())
+            continue;
+
+        m_loot[GetLootKey(pActor, 0)].Remaining = pActor->GetActorInventory();
+    }
+}
+
+void InventoryService::OpenCorpse(Actor* apActor) noexcept
+{
+    // The copy of a temporary corpse belongs to its server ID, so it's gone once everyone left the area
+    if (!IsPersonalCorpse(apActor) || apActor->IsTemporary())
+        return;
+
+    auto& loot = m_loot[GetLootKey(apActor, 0)];
+    if (!loot.Shared && !loot.Remaining)
+        loot.Shared = apActor->GetActorInventory();
+}
+
+const Inventory* InventoryService::SharedLoot(Actor* apActor) const noexcept
+{
+    if (!IsPersonalCorpse(apActor) || apActor->IsTemporary())
+        return nullptr;
+
+    const auto it = m_loot.find(GetLootKey(apActor, 0));
+    if (it == m_loot.end() || !it->second.Shared || !it->second.Remaining)
+        return nullptr;
+
+    return &*it->second.Shared;
+}
+
+const Inventory& InventoryService::SelectLoot(Actor* apActor, uint32_t aServerId, bool aDead, const Inventory& acShared) noexcept
+{
+    if (!CanHavePersonalLoot(apActor))
+        return acShared;
+
+    if (!aDead)
+    {
+        ForgetLoot(apActor, aServerId);
+        return acShared;
+    }
+
+    const auto it = m_loot.find(GetLootKey(apActor, aServerId));
+    return it != m_loot.end() ? it->second.Select(acShared) : acShared;
+}
+
 void InventoryService::OnUpdate(const UpdateEvent& acUpdateEvent) noexcept
 {
     RunWeaponStateUpdates();
@@ -61,8 +186,17 @@ void InventoryService::OnInventoryChangeEvent(const InventoryChangeEvent& acEven
 
     uint32_t serverId = 0;
     uint32_t ownershipEpoch = 0;
-    if (Cast<Actor>(TESForm::GetById(acEvent.FormId)))
+    if (auto* pActor = Cast<Actor>(TESForm::GetById(acEvent.FormId)))
     {
+        // Keep the corpse side private. The player's side and death items added by the owner still sync.
+        if (IsPersonalCorpse(pActor) && acEvent.IsPlayerTransfer && !acEvent.Drop)
+        {
+            const std::optional<uint32_t> cServerId = Utils::GetServerId(*iter);
+            if (cServerId || !pActor->IsTemporary())
+                m_loot[GetLootKey(pActor, cServerId.value_or(0))].Remaining = pActor->GetActorInventory();
+            return;
+        }
+
         // The player's own changes to someone else's actor (looting, pickpocketing) are relayed to its owner
         const auto ownership = OwnershipSystem::GetOutgoingOwnership(m_world, *iter, acEvent.IsPlayerTransfer);
         if (!ownership)
@@ -73,6 +207,8 @@ void InventoryService::OnInventoryChangeEvent(const InventoryChangeEvent& acEven
 
         serverId = ownership->ServerId;
         ownershipEpoch = ownership->OwnershipEpoch;
+
+        ApplySharedLootChange(GetLootKey(pActor, serverId), acEvent.Item);
     }
     else
     {
@@ -118,7 +254,7 @@ void InventoryService::OnEquipmentChangeEvent(const EquipmentChangeEvent& acEven
     }
 
     Actor* pActor = Cast<Actor>(TESForm::GetById(acEvent.ActorId));
-    if (!pActor)
+    if (!pActor || IsPersonalCorpse(pActor))
         return;
 
     auto& modSystem = World::Get().GetModSystem();
@@ -156,9 +292,15 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
             // The spawn request's inventory replaces the actor's once its 3D loads, so the change has to go there too
             if (auto* pWaitingFor3D = m_world.try_get<WaitingFor3D>(*remoteEntity))
             {
-                pWaitingFor3D->SpawnRequest.InventoryContent.AddOrRemoveEntry(acMessage.Item);
+                auto& spawnRequest = pWaitingFor3D->SpawnRequest;
+                spawnRequest.InventoryContent.AddOrRemoveEntry(acMessage.Item);
                 if (!acMessage.Drop)
+                {
+                    // An actor that was unloaded has no FormIdComponent, but a placed corpse still has its copy
+                    const bool cIsPlaced = spawnRequest.FormId != GameId{};
+                    ApplySharedLootChange(cIsPlaced ? m_world.GetModSystem().GetGameId(spawnRequest.FormId) : GetTemporaryLootKey(acMessage.ServerId), acMessage.Item);
                     return;
+                }
             }
 
             if (const auto* pFormIdComponent = m_world.try_get<FormIdComponent>(*remoteEntity))
@@ -176,6 +318,9 @@ void InventoryService::OnNotifyInventoryChanges(const NotifyInventoryChanges& ac
             spdlog::debug("Discarded an inventory update for actor {:X} because epoch {} is no longer current", acMessage.ServerId, acMessage.OwnershipEpoch);
             return;
         }
+
+        ApplySharedLootChange(GetLootKey(pActor, acMessage.ServerId), acMessage.Item);
+        m_world.GetCharacterService().OnInventoryItemApplied(pActor, acMessage.Item);
 
         ScopedInventoryOverride _;
 
@@ -220,7 +365,7 @@ void InventoryService::OnNotifyEquipmentChanges(const NotifyEquipmentChanges& ac
 
 void InventoryService::ApplyEquipmentChange(Actor* apActor, const NotifyEquipmentChanges& acMessage) noexcept
 {
-    if (!apActor)
+    if (!apActor || World::Get().ctx().at<InventoryService>().IsPersonalCorpse(apActor))
         return;
 
     auto& modSystem = World::Get().GetModSystem();
@@ -319,12 +464,20 @@ void InventoryService::ApplyRemoteInventory(World& aWorld, const entt::entity aE
 
     const auto* pFormIdComponent = aWorld.try_get<FormIdComponent>(aEntity);
     Actor* pActor = pFormIdComponent ? Cast<Actor>(TESForm::GetById(pFormIdComponent->Id)) : nullptr;
-    if (!pActor || !pActor->GetNiNode())
+    if (!pActor)
+        return;
+
+    const auto& inventory = aWorld.ctx().at<InventoryService>().SelectLoot(pActor, Utils::GetServerId(aEntity).value_or(0), pActor->IsDead(), acInventory);
+
+    // An actor that is being rebuilt has no 3D, but still needs this inventory afterwards
+    aWorld.GetCharacterService().OnInventoryApplied(pActor, inventory, pActor->IsDead());
+
+    if (!pActor->GetNiNode())
         return;
 
     const Inventory currentInventory = pActor->GetActorInventory();
-    if (currentInventory.Entries != acInventory.Entries || currentInventory.CurrentMagicEquipment != acInventory.CurrentMagicEquipment)
-        pActor->SetActorInventory(acInventory);
+    if (currentInventory.Entries != inventory.Entries || currentInventory.CurrentMagicEquipment != inventory.CurrentMagicEquipment)
+        pActor->SetActorInventory(inventory);
 }
 
 void InventoryService::RunWeaponStateUpdates() noexcept

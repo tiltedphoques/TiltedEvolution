@@ -41,6 +41,9 @@
 #include <Messages/NotifyActorTeleport.h>
 
 #include <Setting.h>
+
+extern Console::Setting<bool> bPersonalCorpseLoot;
+
 namespace
 {
 Console::Setting bEnableXpSync{"Gameplay:bEnableXpSync", "Syncs combat XP within the party", true};
@@ -341,6 +344,8 @@ void CharacterService::OnCharacterRemoveEvent(const CharacterRemoveEvent& acEven
     for (auto pPlayer : m_world.GetPlayerManager())
         pPlayer->Send(response);
 
+    RememberCorpseLoot(*it);
+
     m_world.destroy(*it);
     spdlog::debug("Character destroyed {:X}", acEvent.ServerId);
 }
@@ -638,6 +643,26 @@ void CharacterService::OnSubtitleRequest(const PacketEvent<SubtitleRequest>& acM
         spdlog::error("{}: SendToPlayersInRange failed", __FUNCTION__);
 }
 
+void CharacterService::RememberCorpseLoot(const entt::entity aEntity) const noexcept
+{
+    constexpr size_t cMaxCorpses = 4096;
+
+    if (!bPersonalCorpseLoot)
+        return;
+
+    // Temporary actors have no FormIdComponent, as their form ID is different for each player
+    const auto* pFormIdComponent = m_world.try_get<FormIdComponent>(aEntity);
+    const auto* pCharacterComponent = m_world.try_get<CharacterComponent>(aEntity);
+    const auto* pInventoryComponent = m_world.try_get<InventoryComponent>(aEntity);
+    if (!pFormIdComponent || !pCharacterComponent || !pInventoryComponent || !pCharacterComponent->IsDead())
+        return;
+
+    if (m_corpseLoot.size() >= cMaxCorpses)
+        m_corpseLoot.clear();
+
+    m_corpseLoot[pFormIdComponent->Id] = pInventoryComponent->Content;
+}
+
 void CharacterService::CreateCharacter(const PacketEvent<AssignCharacterRequest>& acMessage) const noexcept
 {
     auto& message = acMessage.Packet;
@@ -694,6 +719,14 @@ void CharacterService::CreateCharacter(const PacketEvent<AssignCharacterRequest>
 
     auto& inventoryComponent = m_world.emplace<InventoryComponent>(cEntity);
     inventoryComponent.Content = message.CurrentActorData.InitialInventory;
+
+    if (const auto it = m_corpseLoot.find(gameId); !isCustom && it != m_corpseLoot.end())
+    {
+        // An actor that is alive again gets new loot
+        if (characterComponent.IsDead())
+            inventoryComponent.Content = it->second;
+        m_corpseLoot.erase(it);
+    }
 
     auto& actorValuesComponent = m_world.emplace<ActorValuesComponent>(cEntity);
     actorValuesComponent.CurrentActorValues = message.CurrentActorData.InitialActorValues;

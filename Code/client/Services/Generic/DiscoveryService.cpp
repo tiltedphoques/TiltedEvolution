@@ -1,6 +1,7 @@
 #include <TiltedOnlinePCH.h>
 
 #include <Services/DiscoveryService.h>
+#include <Services/InventoryService.h>
 #include <Games/TES.h>
 
 #include <Games/References.h>
@@ -296,6 +297,9 @@ void DiscoveryService::OnConnected(const ConnectedEvent& acEvent) noexcept
 
 BSTEventResult DiscoveryService::OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*)
 {
+    m_world.ctx().at<InventoryService>().ResetLoot();
+    m_world.ctx().at<InventoryService>().RestoreLoadedCorpses();
+
     spdlog::info("Finished loading, triggering visit cell");
 
 #if (IS_MASTER)

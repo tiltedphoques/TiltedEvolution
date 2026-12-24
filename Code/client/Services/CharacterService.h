@@ -59,6 +59,15 @@ struct CharacterService
 
     bool RequestOwnership(uint32_t aFormId, uint32_t aServerId, entt::entity aEntity) const noexcept;
 
+    /**
+     * @brief Call after giving an actor its owner's inventory, so a pending rebuild doesn't bring the old one back.
+     */
+    void OnInventoryApplied(const Actor* apActor, const Inventory& acInventory, bool aIsDead) noexcept;
+    /**
+     * @brief Does the same for a single item that was added or removed by another player.
+     */
+    void OnInventoryItemApplied(const Actor* apActor, const Inventory::Entry& acItem) noexcept;
+
     void OnActorAdded(const ActorAddedEvent& acEvent) noexcept;
     void OnActorRemoved(const ActorRemovedEvent& acEvent) noexcept;
     void OnUpdate(const UpdateEvent& acUpdateEvent) noexcept;
@@ -101,6 +110,7 @@ private:
     Actor* CreateCharacterForEntity(entt::entity aEntity) const noexcept;
     ActorData BuildActorData(Actor* apActor) const noexcept;
     void ApplyLeveledNpcPick(Actor* apActor, const GameId& acPickId) const noexcept;
+    void RestoreConformedInventory(Actor* apActor) noexcept;
     void ProcessLeveledConforms() noexcept;
 
     void RunLocalUpdates() const noexcept;
@@ -135,6 +145,14 @@ private:
     // Actor form ID -> pick form ID. The active stage lives in ActorExtension.
     // Written from const message handlers, drained by ProcessLeveledConforms.
     mutable Map<uint32_t, uint32_t> m_pendingLeveledConforms{};
+
+    // What an actor carried before its base was rebuilt. The new base adds its own items on top.
+    struct ConformedInventory
+    {
+        Inventory Content{};
+        bool IsDead{};
+    };
+    mutable Map<uint32_t, ConformedInventory> m_conformedInventories{};
 
     entt::scoped_connection m_referenceAddedConnection;
     entt::scoped_connection m_referenceRemovedConnection;

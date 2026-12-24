@@ -1,6 +1,7 @@
 #include <TiltedOnlinePCH.h>
 
 #include <Services/ActorValueService.h>
+#include <Services/InventoryService.h>
 #include <World.h>
 #include <Forms/ActorValueInfo.h>
 #include <Games/References.h>
@@ -259,6 +260,8 @@ void ActorValueService::RunDeathStateUpdates() noexcept
         if (isDead != localComponent.IsDead)
         {
             localComponent.IsDead = isDead;
+            if (!isDead)
+                m_world.ctx().at<InventoryService>().ForgetLoot(pActor, localComponent.Id);
 
             spdlog::info("Sending death state {} for local actor {:X}, server id: {:X}", isDead, pActor->formID, localComponent.Id);
 
@@ -369,6 +372,13 @@ void ActorValueService::OnActorMaxValueChanges(const NotifyActorMaxValueChanges&
 void ActorValueService::OnDeathStateChange(const NotifyDeathStateChange& acMessage) const noexcept
 {
     const auto entity = OwnershipSystem::AcceptRemoteUpdate(m_world, acMessage.Id, acMessage.OwnershipEpoch);
+    if (entity)
+    {
+        // The spawn request decides which inventory the actor gets once its 3D loads
+        if (auto* pWaitingFor3D = m_world.try_get<WaitingFor3D>(*entity); pWaitingFor3D && !pWaitingFor3D->SpawnRequest.IsPlayer)
+            pWaitingFor3D->SpawnRequest.IsDead = acMessage.IsDead;
+    }
+
     const auto* pFormIdComponent = entity ? m_world.try_get<FormIdComponent>(*entity) : nullptr;
     if (!pFormIdComponent)
     {
@@ -388,6 +398,9 @@ void ActorValueService::OnDeathStateChange(const NotifyDeathStateChange& acMessa
     // Players should never be killed
     if (pExtension->IsPlayer())
         return;
+
+    if (!acMessage.IsDead)
+        m_world.ctx().at<InventoryService>().ForgetLoot(pActor, acMessage.Id);
 
     if (pActor->IsDead() != acMessage.IsDead)
     {
