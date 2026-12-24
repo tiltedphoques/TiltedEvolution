@@ -18,4 +18,6 @@ struct RemoteComponent
     uint32_t Id;
     uint32_t CachedRefId;
     uint32_t OwnershipEpoch;
+    // The model has to be updated once the body sliders are stable
+    bool IsBodyRefreshPending{true};
 };

@@ -631,6 +631,100 @@ TEST_CASE("Packets", "[encoding.packets]")
         REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
         REQUIRE(*CastUnique<NotifyInventorySnapshot>(std::move(pMessage)) == sendMessage);
     }
+
+    GIVEN("RequestBodyShape")
+    {
+        RequestBodyShape sendMessage;
+        sendMessage.Height = 1.07f;
+        sendMessage.Shape.Schema = 0xEDAB3456;
+        sendMessage.Shape.Values.front() = INT16_MIN;
+        sendMessage.Shape.Values[93] = -163;
+        sendMessage.Shape.Values.back() = INT16_MAX;
+
+        Buffer buff(1000);
+        Buffer::Writer writer(&buff);
+        sendMessage.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+
+        const ClientMessageFactory factory;
+        auto pMessage = factory.Extract(reader);
+
+        REQUIRE(pMessage);
+        REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
+        REQUIRE(*CastUnique<RequestBodyShape>(std::move(pMessage)) == sendMessage);
+    }
+
+    GIVEN("NotifyBodyShape")
+    {
+        NotifyBodyShape sendMessage;
+        sendMessage.PlayerId = 0xFFFF0011;
+        sendMessage.Height = 1.07f;
+        sendMessage.Shape.Schema = 0xEDAB3456;
+        sendMessage.Shape.Values.front() = INT16_MIN;
+        sendMessage.Shape.Values[93] = -163;
+        sendMessage.Shape.Values.back() = INT16_MAX;
+
+        Buffer buff(1000);
+        Buffer::Writer writer(&buff);
+        sendMessage.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+
+        const ServerMessageFactory factory;
+        auto pMessage = factory.Extract(reader);
+
+        REQUIRE(pMessage);
+        REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
+        REQUIRE(*CastUnique<NotifyBodyShape>(std::move(pMessage)) == sendMessage);
+    }
+
+    GIVEN("RequestNpcBodyShape")
+    {
+        RequestNpcBodyShape sendMessage;
+        sendMessage.ServerId = 0x10042;
+        sendMessage.OwnershipEpoch = 7;
+        sendMessage.Shape.Schema = 0xEDAB3456;
+        sendMessage.Shape.Values.front() = INT16_MIN;
+        sendMessage.Shape.Values[93] = -163;
+        sendMessage.Shape.Values.back() = INT16_MAX;
+
+        Buffer buff(1000);
+        Buffer::Writer writer(&buff);
+        sendMessage.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+
+        const ClientMessageFactory factory;
+        auto pMessage = factory.Extract(reader);
+
+        REQUIRE(pMessage);
+        REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
+        REQUIRE(*CastUnique<RequestNpcBodyShape>(std::move(pMessage)) == sendMessage);
+    }
+
+    GIVEN("NotifyNpcBodyShape")
+    {
+        NotifyNpcBodyShape sendMessage;
+        sendMessage.ServerId = 0x10042;
+        sendMessage.Shape.Schema = 0xEDAB3456;
+        sendMessage.Shape.Values.front() = INT16_MIN;
+        sendMessage.Shape.Values[93] = -163;
+        sendMessage.Shape.Values.back() = INT16_MAX;
+
+        Buffer buff(1000);
+        Buffer::Writer writer(&buff);
+        sendMessage.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+
+        const ServerMessageFactory factory;
+        auto pMessage = factory.Extract(reader);
+
+        REQUIRE(pMessage);
+        REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
+        REQUIRE(*CastUnique<NotifyNpcBodyShape>(std::move(pMessage)) == sendMessage);
+    }
 }
 
 TEST_CASE("StringCache", "[encoding.string_cache]")

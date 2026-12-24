@@ -4,6 +4,7 @@
 #include <Services/PartyService.h>
 
 #include <Services/CharacterService.h>
+#include <Services/BodyService.h>
 #include <Services/InventoryService.h>
 #include <Services/QuestService.h>
 #include <Services/TransportService.h>
@@ -227,6 +228,7 @@ void CharacterService::DeleteTempActor(const uint32_t aFormId) noexcept
     Actor* pActor = Cast<Actor>(TESForm::GetById(aFormId));
     if (pActor && ((pActor->formID & 0xFF000000) == 0xFF000000))
     {
+        BodyService::ClearRemotePlayer(pActor);
         pActor->Delete();
         spdlog::info("\tDeleted actor {:X}", aFormId);
     }
@@ -346,7 +348,10 @@ void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEve
             continue;
 
         if (pActor->GetExtension()->IsRemotePlayer())
+        {
+            BodyService::ClearRemotePlayer(pActor);
             pActor->Delete();
+        }
         else
             pActor->GetExtension()->SetRemote(false);
     }
@@ -1571,6 +1576,7 @@ void CharacterService::CancelServerAssignment(const entt::entity aEntity, const 
             if (pActor->IsTemporary())
             {
                 spdlog::info("Temporary Remote Deleted {:X}", aFormId);
+                BodyService::ClearRemotePlayer(pActor);
                 pActor->Delete();
             }
             else
