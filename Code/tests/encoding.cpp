@@ -631,6 +631,51 @@ TEST_CASE("Packets", "[encoding.packets]")
         REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
         REQUIRE(*CastUnique<NotifyInventorySnapshot>(std::move(pMessage)) == sendMessage);
     }
+
+    GIVEN("ActivateRequest")
+    {
+        ActivateRequest sendMessage;
+        sendMessage.Id.BaseId = 0x6F595;
+        sendMessage.CellId.BaseId = 0x6CCBB;
+        sendMessage.ActivatorId = 0x10042;
+        sendMessage.PreActivationOpenState = 3;
+        sendMessage.CatchUp = true;
+
+        Buffer buff(1000);
+        Buffer::Writer writer(&buff);
+        sendMessage.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+
+        const ClientMessageFactory factory;
+        auto pMessage = factory.Extract(reader);
+
+        REQUIRE(pMessage);
+        REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
+        REQUIRE(*CastUnique<ActivateRequest>(std::move(pMessage)) == sendMessage);
+    }
+
+    GIVEN("NotifyActivate")
+    {
+        NotifyActivate sendMessage;
+        sendMessage.Id.BaseId = 0x6F595;
+        sendMessage.ActivatorId = 0x10042;
+        sendMessage.PreActivationOpenState = 3;
+        sendMessage.CatchUp = true;
+
+        Buffer buff(1000);
+        Buffer::Writer writer(&buff);
+        sendMessage.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+
+        const ServerMessageFactory factory;
+        auto pMessage = factory.Extract(reader);
+
+        REQUIRE(pMessage);
+        REQUIRE(pMessage->GetOpcode() == sendMessage.GetOpcode());
+        REQUIRE(*CastUnique<NotifyActivate>(std::move(pMessage)) == sendMessage);
+    }
 }
 
 TEST_CASE("StringCache", "[encoding.string_cache]")

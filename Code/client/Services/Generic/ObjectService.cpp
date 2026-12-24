@@ -17,6 +17,7 @@
 #include <Messages/ScriptAnimationRequest.h>
 #include <Messages/NotifyScriptAnimation.h>
 
+#include <Games/ActorExtension.h>
 #include <PlayerCharacter.h>
 #include <Forms/TESObjectCELL.h>
 #include <Forms/TESWorldSpace.h>
@@ -30,6 +31,7 @@ ObjectService::ObjectService(World& aWorld, entt::dispatcher& aDispatcher, Trans
     : m_world(aWorld)
     , m_transport(aTransport)
 {
+    m_updateConnection = aDispatcher.sink<UpdateEvent>().connect<&ObjectService::OnUpdate>(this);
     m_disconnectedConnection = aDispatcher.sink<DisconnectedEvent>().connect<&ObjectService::OnDisconnected>(this);
     m_cellChangeConnection = aDispatcher.sink<CellChangeEvent>().connect<&ObjectService::OnCellChange>(this);
     m_onActivateConnection = aDispatcher.sink<ActivateEvent>().connect<&ObjectService::OnActivate>(this);
@@ -111,6 +113,7 @@ bool ShouldSyncObject(const TESObjectREFR* apObject, const Set<const TESObjectRE
 void ObjectService::OnDisconnected(const DisconnectedEvent&) noexcept
 {
     // TODO(cosideci): clear object components
+    m_pendingActivations.clear();
 }
 
 void ObjectService::OnCellChange(const CellChangeEvent& acEvent) noexcept
@@ -248,8 +251,43 @@ entt::entity ObjectService::CreateObjectEntity(const uint32_t acFormId, const ui
     return entity;
 }
 
+static bool IsLever(const TESObjectREFR* apObject) noexcept
+{
+    return apObject->baseForm && apObject->baseForm->formID == 0x21513;
+}
+
+// Doors and levers that are safe to use again later, when the player who used them first is already further ahead.
+static bool CanCatchUp(TESObjectREFR* apObject) noexcept
+{
+    // Levers that only open one gate, and the three of the Shroud Hearth Barrow puzzle. Others can set off traps.
+    static const Set<uint32_t> s_levers{0x15762, 0x220B0, 0x285C6, 0x3275F, 0x32BF9, 0x4660D, 0x59133, 0x6A9E2, 0x6F595, 0x6F596,   0x6F597,   0x72DBE,
+                                        0x7CC20, 0xAA6D3, 0xAA6D4, 0xAB33C, 0xB1CA0, 0xB6395, 0xC7FF8, 0xF82EF, 0xF82F1, 0x2002F8E, 0x2004E86, 0x403412C};
+
+    if (!apObject->baseForm || apObject->IsTemporary())
+        return false;
+
+    if (IsLever(apObject))
+        return s_levers.contains(apObject->formID);
+
+    if (apObject->baseForm->formType != FormType::Door)
+        return false;
+
+    // Load doors don't open, and doors that are wired to something else can set off traps
+    for (const auto type : {ExtraDataType::Teleport, ExtraDataType::EnableStateParent, ExtraDataType::LinkedRef, ExtraDataType::ActivateRef, ExtraDataType::ActivateRefChildren})
+    {
+        if (apObject->extraData.Contains(type))
+            return false;
+    }
+
+    return true;
+}
+
 void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
 {
+    const bool cIsLocalPlayer = acEvent.pActivator == PlayerCharacter::Get();
+    if (cIsLocalPlayer)
+        CancelPendingActivation(acEvent.pObject->formID);
+
     if (acEvent.ActivateFlag)
     {
         acEvent.pObject->Activate(acEvent.pActivator, acEvent.Unk1, acEvent.pObjectToGet, acEvent.Count, acEvent.DefaultProcessing);
@@ -260,7 +298,7 @@ void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
 
     if (Lock* pLock = acEvent.pObject->GetLock())
     {
-        if (pLock->flags & 0xFF)
+        if (pLock->IsLocked())
             return;
     }
 
@@ -301,11 +339,97 @@ void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
     request.ActivatorId = serverIdRes.value();
     request.PreActivationOpenState = acEvent.PreActivationOpenState;
 
+    const bool cIsSettled = acEvent.PreActivationOpenState == TESObjectREFR::kOpen || acEvent.PreActivationOpenState == TESObjectREFR::kClosed;
+    request.CatchUp = cIsLocalPlayer && (cIsSettled || IsLever(acEvent.pObject)) && CanCatchUp(acEvent.pObject);
+
     m_transport.Send(request);
+}
+
+bool ObjectService::CancelPendingActivation(const uint32_t aObjectId) noexcept
+{
+    return std::erase_if(m_pendingActivations, [aObjectId](const PendingActivation& acEntry) { return acEntry.ObjectId == aObjectId; }) > 0;
+}
+
+void ObjectService::AddPendingActivation(const NotifyActivate& acMessage, const uint32_t aObjectId) noexcept
+{
+    auto* pObject = Cast<TESObjectREFR>(TESForm::GetById(aObjectId));
+    const bool cIsLever = acMessage.PreActivationOpenState == TESObjectREFR::kNone;
+
+    // Two pulls of the same lever cancel each other out. For a door, only the last use matters.
+    // The object itself may not be loaded yet.
+    const bool cWasPending = CancelPendingActivation(aObjectId);
+    if ((cIsLever && cWasPending) || (pObject && pObject->IsDeleted()))
+        return;
+
+    constexpr size_t cMaxPending = 256;
+    if (m_pendingActivations.size() >= cMaxPending)
+        m_pendingActivations.erase(m_pendingActivations.begin());
+
+    m_pendingActivations.push_back({aObjectId, acMessage.ActivatorId, acMessage.PreActivationOpenState});
+}
+
+void ObjectService::OnUpdate(const UpdateEvent&) noexcept
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (m_pendingActivations.empty() || now < m_nextPendingCheck)
+        return;
+
+    m_nextPendingCheck = now + std::chrono::milliseconds(100);
+
+    const auto* pCell = PlayerCharacter::Get()->parentCell;
+    if (!pCell)
+        return;
+
+    for (const auto entry : m_pendingActivations)
+    {
+        auto* pObject = Cast<TESObjectREFR>(TESForm::GetById(entry.ObjectId));
+        if (!pObject || pObject->IsDeleted() || pObject->IsDisabled() || pObject->GetParentCellEx() != pCell || !pObject->GetNiNode())
+            continue;
+
+        auto* pActor = Utils::GetByServerId<Actor>(entry.ActivatorId);
+        if (!pActor || pActor->IsDeleted() || pActor->parentCell != pCell || !pActor->GetNiNode() || !pActor->GetExtension()->IsRemote())
+            continue;
+
+        if (IsLever(pObject))
+        {
+            // Give the previous lever time to finish
+            if (now < m_nextLeverPull)
+                continue;
+
+            m_nextLeverPull = now + std::chrono::seconds(2);
+        }
+        else
+        {
+            const auto* pLock = pObject->GetLock();
+            const auto state = pObject->GetOpenState();
+            if ((pLock && pLock->IsLocked()) || state == TESObjectREFR::kOpening || state == TESObjectREFR::kClosing)
+                continue;
+
+            // Already the way the other player left it
+            if (state != entry.OpenState)
+            {
+                CancelPendingActivation(entry.ObjectId);
+                return;
+            }
+        }
+
+        // Remove it first, using a door twice would close it again
+        CancelPendingActivation(entry.ObjectId);
+        spdlog::info("Catching up on activation of {:X} by {:X}", entry.ObjectId, entry.ActivatorId);
+        pObject->Activate(pActor, 0, nullptr, 1, 0);
+        return;
+    }
 }
 
 void ObjectService::OnActivateNotify(const NotifyActivate& acMessage) noexcept
 {
+    if (acMessage.CatchUp)
+    {
+        if (const uint32_t cPendingId = m_world.GetModSystem().GetGameId(acMessage.Id))
+            AddPendingActivation(acMessage, cPendingId);
+        return;
+    }
+
     Actor* pActor = Utils::GetByServerId<Actor>(acMessage.ActivatorId);
     if (!pActor)
     {
