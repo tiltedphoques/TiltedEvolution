@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cmath>
+#include <string>
 
 // Public interfaces only, see github.com/ianpatt/skse64/blob/master/skse64/PluginAPI.h
 // and github.com/expired6978/SKSE64Plugins/blob/master/skee64/IPluginInterface.h
@@ -57,12 +58,22 @@ constexpr float kScale = 4096.0f;
 // Only RaceMenu's additive mode can be corrected with a key of our own
 bool IsModeSupported(HMODULE aModule) noexcept
 {
-    wchar_t ini[MAX_PATH]{};
-    const DWORD cLength = GetModuleFileNameW(aModule, ini, MAX_PATH);
+    wchar_t path[MAX_PATH]{};
+    const DWORD cLength = GetModuleFileNameW(aModule, path, MAX_PATH);
     if (cLength < 5 || cLength >= MAX_PATH)
         return false;
-    wcscpy_s(ini + cLength - 3, 4, L"ini");
-    return GetPrivateProfileIntW(L"General", L"iBodyMorphMode", 0, ini) == 0 && GetPrivateProfileIntW(L"Features", L"bEnableBodyMorph", 1, ini) != 0;
+    path[cLength - 4] = L'\0';
+
+    // Like RaceMenu, a value in the custom file replaces the normal one
+    int mode = 0;
+    int enabled = 1;
+    for (const wchar_t* pSuffix : {L".ini", L"_custom.ini"})
+    {
+        const std::wstring cIni = std::wstring(path) + pSuffix;
+        mode = GetPrivateProfileIntW(L"General", L"iBodyMorphMode", mode, cIni.c_str());
+        enabled = GetPrivateProfileIntW(L"Features", L"bEnableBodyMorph", enabled, cIni.c_str());
+    }
+    return mode == 0 && enabled != 0;
 }
 
 MorphApi* FindApi() noexcept
