@@ -1157,6 +1157,13 @@ void CharacterService::OnNotifyNewPackage(const NotifyNewPackage& acMessage) con
 
     TESPackage* pPackage = Cast<TESPackage>(pPackageForm);
 
+    // The actor can be gone here while its owner still sends updates for it
+    if (!pActor || !pPackage)
+    {
+        spdlog::warn("Skipped package {:X} for actor {:X}, actor found: {}, package found: {}", cPackageFormId, formIdComponent.Id, pActor != nullptr, pPackage != nullptr);
+        return;
+    }
+
     pActor->SetPackage(pPackage);
 }
 
