@@ -179,7 +179,16 @@ void CharacterService::ReconcileActorData(
         // A remote draw correction may still be queued when an ownership grant arrives.
         m_weaponDrawUpdates.erase(apActor->formID);
 
-        if (apActor->actorState.IsWeaponDrawn() != acActorData.IsWeaponDrawn)
+        const bool cIsWeaponDrawn = apActor->actorState.IsWeaponDrawn();
+        const bool cIsWeaponFullyDrawn = apActor->actorState.IsWeaponFullyDrawn();
+        if (!acActorData.IsWeaponDrawn && cIsWeaponDrawn && !cIsWeaponFullyDrawn)
+        {
+            // Clear stuck kWantToSheathe / kSheathing bits (WEAPON_STATE 4/5) that cause
+            // Skyrim's AI to spam Unequip / combatStanceStop after ownership transfer (#810).
+            apActor->actorState.SetWeaponDrawn(false);
+            spdlog::info("Cleared stuck sheathing weapon state for actor {:X} on ownership transfer", apActor->formID);
+        }
+        else if (cIsWeaponDrawn != acActorData.IsWeaponDrawn)
             apActor->SetWeaponDrawnEx(acActorData.IsWeaponDrawn);
     }
     else
