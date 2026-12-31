@@ -1,4 +1,5 @@
 #include "InventoryService.h"
+#include "UniqueItemFilter.h"
 
 #include <Components.h>
 #include <World.h>
@@ -11,6 +12,7 @@
 #include <Messages/NotifyInventorySnapshot.h>
 #include <Messages/RequestEquipmentChanges.h>
 #include <Messages/NotifyEquipmentChanges.h>
+#include <Messages/NotifyChatMessageBroadcast.h>
 #include <Messages/DrawWeaponRequest.h>
 
 #include <Setting.h>
@@ -58,13 +60,53 @@ void InventoryService::OnInventoryChanges(const PacketEvent<RequestInventoryChan
         {
             const auto* pCharacterComponent = m_world.try_get<CharacterComponent>(*it);
             const auto* pCellComponent = m_world.try_get<CellIdComponent>(*it);
+            const bool cInRange = pOwner && pCharacterComponent && pCellComponent
+                && acMessage.pPlayer->GetCellComponent().IsInRange(*pCellComponent, pCharacterComponent->IsDragon());
+
             // A non-owner may still change an NPC's inventory through normal gameplay interactions
             // such as pickpocketing or looting. The epoch and range checks keep the interaction tied
             // to the currently visible incarnation of that NPC.
-            isRemoteNpcInteraction = pOwner && pCharacterComponent && pCellComponent && !pCharacterComponent->IsPlayer()
-                && acMessage.pPlayer->GetCellComponent().IsInRange(*pCellComponent, pCharacterComponent->IsDragon());
+            isRemoteNpcInteraction = cInRange && !pCharacterComponent->IsPlayer();
 
-            if (!isRemoteNpcInteraction)
+            // Controlled player-to-player pickpocket removal (prevents item duplication).
+            bool isAllowedPlayerPickpocket = false;
+            if (!isRemoteNpcInteraction && cInRange && pCharacterComponent->IsPlayer() && message.Item.Count < 0)
+            {
+                auto& targetInv = view.get<InventoryComponent>(*it).Content;
+                bool isQuestOrUnique = IsProtectedUniqueItem(message.Item);
+                if (!isQuestOrUnique)
+                {
+                    for (const auto& entry : targetInv.Entries)
+                    {
+                        if (entry.BaseId == message.Item.BaseId && IsProtectedUniqueItem(entry))
+                        {
+                            isQuestOrUnique = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (isQuestOrUnique)
+                {
+                    spdlog::info(
+                        "[Pickpocket] Blocked removal of quest/unique item {:X}:{:X} from player {:X} by player {:X}",
+                        message.Item.BaseId.ModId, message.Item.BaseId.BaseId, pOwner->GetId(), acMessage.pPlayer->GetId());
+                    NotifyChatMessageBroadcast warn{};
+                    warn.MessageType = ChatMessageType::kSystemMessage;
+                    warn.PlayerName = "[Pickpocket]";
+                    warn.ChatMessage = "Quest and unique items cannot be pickpocketed from players.";
+                    acMessage.pPlayer->Send(warn);
+                    return;
+                }
+
+                isAllowedPlayerPickpocket = true;
+                isRemoteNpcInteraction = true;
+                spdlog::info(
+                    "[Pickpocket] Allowing removal of item {:X}:{:X} ({}) from player {:X} by player {:X}",
+                    message.Item.BaseId.ModId, message.Item.BaseId.BaseId, message.Item.Count, pOwner->GetId(), acMessage.pPlayer->GetId());
+            }
+
+            if (!isRemoteNpcInteraction && !isAllowedPlayerPickpocket)
             {
                 const uint32_t ownerId = pOwner ? pOwner->GetId() : 0;
                 spdlog::debug(
