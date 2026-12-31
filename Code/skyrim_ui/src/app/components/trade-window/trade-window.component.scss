@@ -1,0 +1,266 @@
+.trade-invite-banner {
+  position: fixed;
+  top: 18%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(18, 18, 22, 0.95);
+  border: 1px solid #d4af37;
+  padding: 0.7rem 1.1rem;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  color: #f4e8c1;
+  z-index: 960;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.7);
+
+  &.error {
+    border-color: #d9534f;
+    color: #ffb3b0;
+  }
+
+  .invite-actions {
+    display: flex;
+    gap: 0.4rem;
+  }
+
+  button {
+    padding: 0.3rem 0.7rem;
+    background: #2b2b33;
+    border: 1px solid #555;
+    color: #eee;
+    border-radius: 2px;
+    cursor: pointer;
+
+    &.btn-primary {
+      background: #4e4219;
+      border-color: #d4af37;
+    }
+  }
+}
+
+.trade-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 960;
+}
+
+.eso-trade {
+  width: 900px;
+  max-width: 96vw;
+  background: rgba(16, 16, 20, 0.97);
+  border: 1px solid rgba(212, 175, 55, 0.65);
+  border-radius: 4px;
+  padding: 1rem;
+  color: #eee;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.85);
+}
+
+.trade-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #3c3c44;
+  padding-bottom: 0.5rem;
+  margin-bottom: 0.75rem;
+
+  h2 {
+    margin: 0;
+    font-size: 1.15rem;
+    color: #f0dfa0;
+  }
+
+  .status-msg {
+    font-size: 0.85rem;
+    color: #9ec5ff;
+  }
+
+  .close-btn {
+    background: transparent;
+    border: none;
+    color: #bbb;
+    font-size: 1.1rem;
+    cursor: pointer;
+  }
+}
+
+.trade-columns {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 0.8rem;
+}
+
+.trade-col {
+  background: rgba(24, 24, 30, 0.9);
+  border: 1px solid #35353f;
+  border-radius: 3px;
+  padding: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 330px;
+
+  h3 {
+    margin: 0 0 0.5rem;
+    font-size: 0.92rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: #ddd;
+  }
+}
+
+.badge {
+  font-size: 0.68rem;
+  padding: 0.12rem 0.4rem;
+  border-radius: 2px;
+  background: #3a3a44;
+  color: #bbb;
+
+  &.ready {
+    background: #1d5c32;
+    color: #a9f0be;
+  }
+}
+
+.search-input {
+  width: 100%;
+  padding: 0.3rem 0.45rem;
+  background: #101014;
+  border: 1px solid #3e3e4a;
+  color: #fff;
+  margin-bottom: 0.45rem;
+  box-sizing: border-box;
+}
+
+.cat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-bottom: 0.45rem;
+
+  .cat-tab {
+    font-size: 0.68rem;
+    padding: 0.18rem 0.38rem;
+    background: #1e1e26;
+    border: 1px solid #383844;
+    color: #ccc;
+    cursor: pointer;
+
+    &.active {
+      border-color: #d4af37;
+      color: #f0dfa0;
+    }
+  }
+}
+
+.item-list,
+.offer-slots {
+  flex: 1;
+  overflow-y: auto;
+  max-height: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.item-row,
+.slot-item {
+  width: 100%;
+  text-align: left;
+  padding: 0.35rem 0.5rem;
+  background: #18181f;
+  border: 1px solid #33333e;
+  color: #eee;
+  border-radius: 2px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+
+  &:hover:not(.readonly) {
+    border-color: #d4af37;
+    background: #272318;
+  }
+
+  &.readonly {
+    cursor: default;
+  }
+
+  .meta,
+  .slot-count {
+    font-size: 0.78rem;
+    color: #aaa;
+  }
+}
+
+.empty-hint {
+  color: #777;
+  font-size: 0.82rem;
+  text-align: center;
+  margin-top: 2rem;
+}
+
+.gold-row {
+  margin-top: 0.5rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid #33333e;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.88rem;
+  color: #f0dfa0;
+
+  input {
+    width: 90px;
+    padding: 0.2rem 0.4rem;
+    background: #101014;
+    border: 1px solid #554822;
+    color: #f0dfa0;
+    text-align: right;
+  }
+}
+
+.ready-btn {
+  margin-top: 0.5rem;
+  padding: 0.38rem;
+  background: #2a2a33;
+  border: 1px solid #555;
+  color: #eee;
+  cursor: pointer;
+
+  &.active {
+    background: #1f5c34;
+    border-color: #4cc979;
+  }
+}
+
+.trade-footer {
+  margin-top: 0.8rem;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+
+  button {
+    padding: 0.45rem 1rem;
+    background: #2a2a33;
+    border: 1px solid #555;
+    color: #eee;
+    border-radius: 2px;
+    cursor: pointer;
+
+    &.confirm-btn {
+      background: #4e4219;
+      border-color: #d4af37;
+      color: #fff2c6;
+
+      &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+    }
+  }
+}

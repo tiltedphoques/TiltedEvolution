@@ -8,10 +8,26 @@
 
 #include <Messages/SendChatMessageRequest.h>
 #include <Messages/TeleportRequest.h>
+#include <Messages/TradeActionRequest.h>
+#include <Messages/SpellTeachActionRequest.h>
+#include <Messages/PlayerRespawnRequest.h>
 
 #include <Events/SetTimeCommandEvent.h>
 
+#include <PlayerCharacter.h>
+#include <Forms/TESForm.h>
+#include <sstream>
+#include <fstream>
+#include <filesystem>
+#include <cstdlib>
+
+#ifdef _WIN32
+#include <Windows.h>
+#endif
+
 #include <World.h>
+#include <OverlayApp.hpp>
+#include <Services/OverlayService.h>
 
 OverlayClient::OverlayClient(TransportService& aTransport, TiltedPhoques::OverlayRenderHandler* apHandler)
     : TiltedPhoques::OverlayClient(apHandler)
@@ -84,6 +100,72 @@ bool OverlayClient::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser, CefR
             ProcessOpenPlayGuide();
         else if (eventName == "showHudMessage")
             ProcessShowHudMessage(eventArgs);
+        else if (eventName == "closeInteractionWheel")
+            SetUIVisible(false);
+        else if (eventName == "requestLocalInventory")
+        {
+            World::Get().GetRunner().Queue([]() { World::Get().GetOverlayService().PushLocalInventoryToUI(); });
+        }
+        else if (eventName == "requestLocalSpells")
+        {
+            World::Get().GetRunner().Queue([]() { World::Get().GetOverlayService().PushLocalSpellsToUI(); });
+        }
+        else if (eventName == "tradeAction")
+        {
+            TradeActionRequest req{};
+            req.Action = static_cast<uint8_t>(eventArgs->GetInt(0));
+            req.TargetPlayerId = static_cast<uint32_t>(eventArgs->GetInt(1));
+            req.GoldOffer = static_cast<uint32_t>(eventArgs->GetInt(2));
+            req.Ready = eventArgs->GetInt(3) != 0;
+            const std::string encoded = eventArgs->GetString(4).ToString();
+            if (!encoded.empty())
+            {
+                std::istringstream ss(encoded);
+                std::string token;
+                while (std::getline(ss, token, ';'))
+                {
+                    if (token.empty())
+                        continue;
+                    std::istringstream ts(token);
+                    std::string idStr, countStr, nameStr, catStr;
+                    if (!std::getline(ts, idStr, '|') || !std::getline(ts, countStr, '|'))
+                        continue;
+                    std::getline(ts, nameStr, '|');
+                    std::getline(ts, catStr, '|');
+
+                    char* pEnd = nullptr;
+                    const uint32_t baseId = static_cast<uint32_t>(std::strtoul(idStr.c_str(), &pEnd, 16));
+                    const int32_t count = static_cast<int32_t>(std::strtol(countStr.c_str(), nullptr, 10));
+                    if (baseId == 0 || count <= 0)
+                        continue;
+
+                    TradeOfferItem item{};
+                    item.BaseId = GameId{0, baseId};
+                    item.Count = count;
+                    item.Name = nameStr.c_str();
+                    item.Category = catStr.c_str();
+                    req.Items.push_back(std::move(item));
+                }
+            }
+            m_transport.Send(req);
+        }
+        else if (eventName == "spellTeachAction")
+        {
+            SpellTeachActionRequest req{};
+            req.Action = static_cast<uint8_t>(eventArgs->GetInt(0));
+            req.TargetPlayerId = static_cast<uint32_t>(eventArgs->GetInt(1));
+            const std::string hexStr = eventArgs->GetString(2).ToString();
+            char* pEnd = nullptr;
+            const uint32_t spellId = static_cast<uint32_t>(std::strtoul(hexStr.c_str(), &pEnd, 16));
+            if (!World::Get().GetModSystem().GetServerModId(spellId, req.SpellId))
+                req.SpellId = GameId{0, spellId};
+            req.SpellName = eventArgs->GetString(3).ToString().c_str();
+            req.Difficulty = static_cast<uint8_t>(eventArgs->GetInt(4));
+            spdlog::info(
+                "[SpellTeach] UI action={} target={:X} hex='{}' -> {:X}:{:X} ('{}', diff={})",
+                req.Action, req.TargetPlayerId, hexStr, req.SpellId.ModId, req.SpellId.BaseId, req.SpellName.c_str(), req.Difficulty);
+            m_transport.Send(req);
+        }
 
         return true;
     }

@@ -26,6 +26,8 @@ struct NotifyPlayerLevel;
 struct NotifyPlayerCellChanged;
 struct NotifyTeleport;
 struct NotifyPlayerHealthUpdate;
+struct NotifyTradeState;
+struct NotifySpellTeach;
 enum ChatMessageTypes;
 struct PartyJoinedEvent;
 struct PartyLeftEvent;
@@ -64,6 +66,16 @@ struct OverlayService
 
     void SetPlayerHealthPercentage(uint32_t aFormId) const noexcept;
 
+    void OpenInteractionWheel(uint32_t aTargetPlayerId, const String& acTargetName) noexcept;
+    bool TryOpenProximityInteractionWheel() noexcept;
+    void PushLocalInventoryToUI() noexcept;
+    void PushLocalSpellsToUI() noexcept;
+
+    void SetMainMenuModalOpen(bool aOpen) noexcept { m_mainMenuModalOpen = aOpen; }
+    [[nodiscard]] bool IsMainMenuModalOpen() const noexcept { return m_mainMenuModalOpen; }
+    [[nodiscard]] bool IsProximityTargetDowned() const noexcept { return m_proximityTargetIsDowned; }
+    [[nodiscard]] bool IsPvpAllowedForPlayers() const noexcept;
+
 protected:
     void OnUpdate(const UpdateEvent&) noexcept;
     void OnConnectedEvent(const ConnectedEvent&) noexcept;
@@ -81,10 +93,21 @@ protected:
     void OnNotifyPlayerHealthUpdate(const NotifyPlayerHealthUpdate& acMessage) noexcept;
     void OnPartyJoinedEvent(const PartyJoinedEvent& acEvent) noexcept;
     void OnPartyLeftEvent(const PartyLeftEvent& acEvent) noexcept;
+    void OnNotifyTradeState(const NotifyTradeState& acMessage) noexcept;
+    void OnNotifySpellTeach(const NotifySpellTeach& acMessage) noexcept;
 
 private:
     void RunDebugDataUpdates() noexcept;
     void RunPlayerHealthUpdates() noexcept;
+    void RunProximityPromptUpdates() noexcept;
+
+    uint32_t m_proximityTargetPlayerId{0};
+    String m_proximityTargetName{};
+    bool m_proximityTargetIsDowned{false};
+    bool m_mainMenuModalOpen{false};
+    bool m_partyPvpEnabled{true};
+    bool m_duelActive{false};
+    bool m_invasionActive{false};
 
     CefRefPtr<OverlayApp> m_pOverlay{nullptr};
     TiltedPhoques::UniquePtr<D3D11RenderProvider> m_pProvider;
@@ -112,4 +135,6 @@ private:
     entt::scoped_connection m_playerHealthConnection;
     entt::scoped_connection m_partyJoinedConnection;
     entt::scoped_connection m_partyLeftConnection;
+    entt::scoped_connection m_tradeStateConnection;
+    entt::scoped_connection m_spellTeachConnection;
 };

@@ -21,6 +21,9 @@ import { DropdownOptionComponent } from './components/dropdown/dropdown-option.c
 import { DropdownComponent } from './components/dropdown/dropdown.component';
 import { ErrorComponent } from './components/error/error.component';
 import { GroupComponent } from './components/group/group.component';
+import { InteractionWheelComponent } from './components/interaction-wheel/interaction-wheel.component';
+import { TradeWindowComponent } from './components/trade-window/trade-window.component';
+import { ArcaneResonanceComponent } from './components/arcane-resonance/arcane-resonance.component';
 import { LoadingComponent } from './components/loading/loading.component';
 import { NotificationPopupContainerComponent } from './components/notification-popup-container/notification-popup-container.component';
 import { NotificationPopupComponent } from './components/notification-popup/notification-popup.component';
@@ -44,6 +47,7 @@ import { ClientService } from './services/client.service';
 import { ChatService } from './services/chat.service';
 import { ErrorService } from './services/error.service';
 import { GroupService } from './services/group.service';
+import { InteractionService } from './services/interaction.service';
 import { PlayerListService } from './services/player-list.service';
 import { SettingService } from './services/setting.service';
 import { SoundService } from './services/sound.service';
@@ -61,6 +65,9 @@ import { TranslocoRootModule } from './transloco-root.module';
     DropdownOptionComponent,
     ErrorComponent,
     GroupComponent,
+    InteractionWheelComponent,
+    TradeWindowComponent,
+    ArcaneResonanceComponent,
     LoadingComponent,
     NotificationPopupComponent,
     NotificationPopupContainerComponent,
@@ -99,6 +106,7 @@ import { TranslocoRootModule } from './transloco-root.module';
     SoundService,
     ErrorService,
     GroupService,
+    InteractionService,
     PlayerListService,
     StoreService,
     SettingService,

@@ -1,0 +1,142 @@
+@if (trade$ | async; as t) {
+  @if (t.state === 1) {
+    <div class="trade-invite-banner">
+      <span><strong>{{ t.partnerName }}</strong> wants to trade with you.</span>
+      <div class="invite-actions">
+        <button class="btn-primary" (click)="accept()">Accept</button>
+        <button (click)="decline()">Decline</button>
+      </div>
+    </div>
+  } @else if (t.state === 2) {
+    <div class="trade-invite-banner">
+      <span>Waiting for <strong>{{ t.partnerName }}</strong> to accept trade...</span>
+      <button (click)="cancel()">Cancel</button>
+    </div>
+  } @else if (t.state === 3) {
+    <div class="trade-overlay">
+      <div class="eso-trade">
+        <div class="trade-header">
+          <h2>Trade with {{ t.partnerName }}</h2>
+          @if (t.statusMessage) {
+            <span class="status-msg">{{ t.statusMessage }}</span>
+          }
+          <button class="close-btn" (click)="cancel()">&#10005;</button>
+        </div>
+
+        <div class="trade-columns">
+          <!-- Column 1: Inventory -->
+          <div class="trade-col">
+            <h3>Your Inventory</h3>
+            <input
+              class="search-input"
+              [(ngModel)]="search"
+              placeholder="Search items..."
+            />
+            <div class="cat-tabs">
+              @for (c of categories; track c) {
+                <button
+                  class="cat-tab"
+                  [class.active]="categoryFilter === c"
+                  (click)="categoryFilter = c"
+                >
+                  {{ c }}
+                </button>
+              }
+            </div>
+            <div class="item-list">
+              @if (inventory$ | async; as inv) {
+                @for (item of filteredInventory(inv); track item.baseId) {
+                  <button class="item-row" (click)="addItem(t, item)">
+                    <span class="name">{{ item.name }}</span>
+                    <span class="meta">{{ item.category }} · x{{ item.count }}</span>
+                  </button>
+                }
+              }
+            </div>
+          </div>
+
+          <!-- Column 2: Your Offer -->
+          <div class="trade-col">
+            <h3>
+              Your Offer
+              <span class="badge" [class.ready]="t.myReady">
+                {{ t.myReady ? 'READY' : 'EDITING' }}
+              </span>
+            </h3>
+            <div class="offer-slots">
+              @for (item of t.myItems; track item.baseId) {
+                <button
+                  class="slot-item"
+                  title="Click to remove 1"
+                  (click)="removeItem(t, item.baseId)"
+                >
+                  <span class="slot-name">{{ item.name }}</span>
+                  <span class="slot-count">x{{ item.count }}</span>
+                </button>
+              }
+              @if (t.myItems.length === 0) {
+                <div class="empty-hint">Click items on the left to offer them</div>
+              }
+            </div>
+            <div class="gold-row">
+              <label>Gold</label>
+              <input
+                type="number"
+                min="0"
+                [(ngModel)]="localGold"
+                (change)="onGoldChange(t)"
+              />
+            </div>
+            <button
+              class="ready-btn"
+              [class.active]="t.myReady"
+              (click)="toggleReady(t)"
+            >
+              {{ t.myReady ? 'Unready' : 'Ready' }}
+            </button>
+          </div>
+
+          <!-- Column 3: Partner Offer -->
+          <div class="trade-col">
+            <h3>
+              {{ t.partnerName }}'s Offer
+              <span class="badge" [class.ready]="t.partnerReady">
+                {{ t.partnerReady ? 'READY' : 'WAITING' }}
+              </span>
+            </h3>
+            <div class="offer-slots">
+              @for (item of t.partnerItems; track item.baseId) {
+                <div class="slot-item readonly">
+                  <span class="slot-name">{{ item.name }}</span>
+                  <span class="slot-count">x{{ item.count }}</span>
+                </div>
+              }
+              @if (t.partnerItems.length === 0) {
+                <div class="empty-hint">No items offered yet</div>
+              }
+            </div>
+            <div class="gold-row readonly">
+              <span>Gold</span>
+              <strong>{{ t.partnerGold }}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="trade-footer">
+          <button (click)="cancel()">Cancel</button>
+          <button
+            class="confirm-btn"
+            [disabled]="!(t.myReady && t.partnerReady) || t.myConfirmed"
+            (click)="confirm()"
+          >
+            {{ t.myConfirmed ? 'Confirmed — Waiting...' : 'Confirm Trade' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  } @else if (t.state === 4 || t.state === 5) {
+    <div class="trade-invite-banner" [class.error]="t.state === 5">
+      <span>{{ t.statusMessage }}</span>
+    </div>
+  }
+}
