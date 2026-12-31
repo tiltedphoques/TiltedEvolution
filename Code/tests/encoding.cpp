@@ -656,3 +656,77 @@ TEST_CASE("StringCache", "[encoding.string_cache]")
         REQUIRE(update == recvUpdate);
     }
 }
+
+TEST_CASE("Downed and revive messages round-trip", "[encoding.downed]")
+{
+    Buffer buff(1000);
+    const ClientMessageFactory clientFactory;
+    const ServerMessageFactory serverFactory;
+
+    SECTION("PlayerDownedRequest")
+    {
+        PlayerDownedRequest sendMsg;
+        sendMsg.IsDowned = true;
+
+        Buffer::Writer writer(&buff);
+        sendMsg.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+        auto pMsg = clientFactory.Extract(reader);
+        REQUIRE(pMsg);
+        REQUIRE(pMsg->GetOpcode() == sendMsg.GetOpcode());
+        REQUIRE(*CastUnique<PlayerDownedRequest>(std::move(pMsg)) == sendMsg);
+    }
+
+    SECTION("RevivePlayerRequest")
+    {
+        RevivePlayerRequest sendMsg;
+        sendMsg.TargetPlayerId = 42;
+        sendMsg.ProgressPercent = 73;
+        sendMsg.Completed = false;
+
+        Buffer::Writer writer(&buff);
+        sendMsg.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+        auto pMsg = clientFactory.Extract(reader);
+        REQUIRE(pMsg);
+        REQUIRE(pMsg->GetOpcode() == sendMsg.GetOpcode());
+        REQUIRE(*CastUnique<RevivePlayerRequest>(std::move(pMsg)) == sendMsg);
+    }
+
+    SECTION("NotifyPlayerDowned")
+    {
+        NotifyPlayerDowned sendMsg;
+        sendMsg.PlayerId = 7;
+        sendMsg.IsDowned = true;
+        sendMsg.IsPartyWipe = false;
+
+        Buffer::Writer writer(&buff);
+        sendMsg.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+        auto pMsg = serverFactory.Extract(reader);
+        REQUIRE(pMsg);
+        REQUIRE(pMsg->GetOpcode() == sendMsg.GetOpcode());
+        REQUIRE(*CastUnique<NotifyPlayerDowned>(std::move(pMsg)) == sendMsg);
+    }
+
+    SECTION("NotifyRevivePlayer")
+    {
+        NotifyRevivePlayer sendMsg;
+        sendMsg.ReviverPlayerId = 3;
+        sendMsg.ReviverName = "Lydia";
+        sendMsg.ProgressPercent = 100;
+        sendMsg.Completed = true;
+
+        Buffer::Writer writer(&buff);
+        sendMsg.Serialize(writer);
+
+        Buffer::Reader reader(&buff);
+        auto pMsg = serverFactory.Extract(reader);
+        REQUIRE(pMsg);
+        REQUIRE(pMsg->GetOpcode() == sendMsg.GetOpcode());
+        REQUIRE(*CastUnique<NotifyRevivePlayer>(std::move(pMsg)) == sendMsg);
+    }
+}
