@@ -1,0 +1,334 @@
+.skyrim-radial-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.34);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.skyrim-radial-wrap {
+  position: relative;
+  width: 400px;
+  min-height: 400px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Futura Condensed', 'Segoe UI', sans-serif;
+}
+
+.radial-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+
+  .ring-base {
+    fill: rgba(0, 0, 0, 0.56);
+    stroke: rgba(220, 220, 220, 0.42);
+    stroke-width: 1.5;
+    pointer-events: none;
+  }
+
+  .radial-wedge {
+    cursor: pointer;
+    transform-box: view-box;
+    transform-origin: 190px 190px;
+    transition: transform 0.14s ease, filter 0.14s ease;
+
+    .wedge-shape {
+      fill: rgba(14, 16, 20, 0.58);
+      stroke: rgba(220, 220, 220, 0.32);
+      stroke-width: 1.25;
+      transition: fill 0.14s ease, stroke 0.14s ease, stroke-width 0.14s ease;
+    }
+
+    .wedge-label {
+      fill: rgba(255, 255, 255, 0.78);
+      font-family: 'Futura Condensed', 'Segoe UI', sans-serif;
+      font-size: 16px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      text-anchor: middle;
+      dominant-baseline: middle;
+      pointer-events: none;
+      filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.95));
+      transition: fill 0.14s ease, font-size 0.14s ease;
+    }
+
+    &:hover,
+    &.selected {
+      transform: scale(1.06);
+
+      .wedge-shape {
+        fill: rgba(235, 238, 244, 0.22);
+        stroke: rgba(255, 255, 255, 0.92);
+        stroke-width: 2;
+      }
+
+      .wedge-label {
+        fill: #ffffff;
+        filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.65));
+      }
+    }
+  }
+
+  .ring-inner {
+    fill: rgba(0, 0, 0, 0.9);
+    stroke: rgba(235, 235, 235, 0.78);
+    stroke-width: 1.5;
+    pointer-events: none;
+  }
+}
+
+.radial-center {
+  position: relative;
+  z-index: 2;
+  width: 124px;
+  height: 124px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 0.5rem;
+  pointer-events: none;
+}
+
+.radial-target {
+  color: #ffffff;
+  font-size: 1.1rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+  word-break: break-word;
+}
+
+/* Option 1 — Classic Skyrim List (SkyUI / Vanilla Magic Menu) */
+.spell-list-panel {
+  width: 460px;
+  background: rgba(10, 12, 16, 0.9);
+  border: 1px solid rgba(220, 220, 220, 0.55);
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.72);
+  color: #f0f0f0;
+  padding: 1rem 1.15rem;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+}
+
+.school-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid rgba(220, 220, 220, 0.25);
+  padding-bottom: 0.5rem;
+}
+
+.school-tab {
+  appearance: none;
+  flex: 1 1 auto;
+  min-height: 32px;
+  padding: 0.3rem 0.55rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(220, 220, 220, 0.22);
+  color: rgba(255, 255, 255, 0.68);
+  font-family: inherit;
+  font-size: 0.8rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+
+  &.active {
+    background: rgba(255, 255, 255, 0.2);
+    border-color: #ffffff;
+    color: #ffffff;
+  }
+}
+
+.spell-row-school {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.48);
+  margin-right: 0.45rem;
+}
+
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  border-bottom: 1px solid rgba(220, 220, 220, 0.45);
+  padding-bottom: 0.55rem;
+  margin-bottom: 0.65rem;
+
+  .panel-title {
+    font-size: 1.25rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #ffffff;
+  }
+
+  .panel-target {
+    font-size: 0.95rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.68);
+  }
+}
+
+.spell-scroll-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: 270px;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+  margin-bottom: 0.85rem;
+}
+
+.spell-row {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  min-height: 42px;
+  padding: 0.5rem 0.75rem;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+  color: rgba(255, 255, 255, 0.84);
+  font-family: inherit;
+  font-size: 1.02rem;
+  letter-spacing: 0.03em;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+
+  .spell-row-sigil {
+    font-size: 0.9rem;
+    opacity: 0.7;
+  }
+
+  .spell-row-name {
+    flex: 1;
+    text-transform: uppercase;
+  }
+
+  .spell-row-tier {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: rgba(255, 255, 255, 0.55);
+  }
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.45);
+    color: #ffffff;
+  }
+
+  &.active {
+    background: rgba(255, 255, 255, 0.19);
+    border-color: #ffffff;
+    color: #ffffff;
+
+    .spell-row-sigil,
+    .spell-row-tier {
+      color: #ffffff;
+      opacity: 1;
+    }
+  }
+}
+
+.spell-empty {
+  padding: 1.25rem 0.75rem;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 0.98rem;
+}
+
+.spell-preview-card {
+  border-top: 1px solid rgba(220, 220, 220, 0.35);
+  border-bottom: 1px solid rgba(220, 220, 220, 0.35);
+  padding: 0.6rem 0.15rem;
+  margin-bottom: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+
+  .preview-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .preview-label {
+    font-size: 0.82rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: rgba(255, 255, 255, 0.6);
+  }
+
+  .preview-value {
+    font-size: 1rem;
+    text-transform: uppercase;
+    color: #ffffff;
+  }
+
+  select {
+    min-height: 36px;
+    padding: 0.3rem 0.6rem;
+    background: rgba(0, 0, 0, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.42);
+    color: #fff;
+    font-family: inherit;
+    font-size: 0.95rem;
+    cursor: pointer;
+  }
+}
+
+.panel-actions {
+  display: flex;
+  gap: 0.65rem;
+}
+
+.action-btn {
+  flex: 1;
+  min-height: 42px;
+  appearance: none;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  color: rgba(255, 255, 255, 0.88);
+  font-family: inherit;
+  font-size: 1rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+
+  &:hover:not(:disabled) {
+    border-color: #ffffff;
+    background: rgba(255, 255, 255, 0.16);
+    transform: scale(1.02);
+  }
+
+  &.primary:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.88);
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}

@@ -7,6 +7,9 @@
     class="app-notification-popup"
   ></app-notification-popup-container>
   <app-notifications [@notifications]="!(active$ | async)"></app-notifications>
+  <app-interaction-wheel></app-interaction-wheel>
+  <app-trade-window></app-trade-window>
+  <app-arcane-resonance></app-arcane-resonance>
   <div
     [@controls]="active$ | async"
     class="app-root-controls"

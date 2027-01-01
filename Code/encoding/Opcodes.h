@@ -56,6 +56,8 @@ enum ClientOpcode : unsigned char
     kSetTimeCommandRequest,
     kRequestActionEvents,
     kRequestTimeSkip,
+    kTradeActionRequest,
+    kSpellTeachActionRequest,
     kClientOpcodeMax
 };
 
@@ -118,5 +120,8 @@ enum ServerOpcode : unsigned char
     kNotifySetTimeResult,
     kNotifyActionEvents,
     kNotifyTimeSkip,
+    kNotifyTeachSpell,
+    kNotifyTradeState,
+    kNotifySpellTeach,
     kServerOpcodeMax
 };

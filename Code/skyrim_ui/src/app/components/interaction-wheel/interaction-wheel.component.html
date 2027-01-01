@@ -1,0 +1,174 @@
+@if (wheel$ | async; as wheel) {
+  @if (wheel.visible) {
+    <div class="skyrim-radial-backdrop" (click)="close()">
+      <div class="skyrim-radial-wrap" (click)="$event.stopPropagation()">
+        @if (!showSpellPicker) {
+          @let options = getOptions(wheel);
+          <svg class="radial-ring-svg" viewBox="0 0 380 380" role="menu">
+            <circle cx="190" cy="190" r="168" class="ring-base" />
+
+            <!-- Top quadrant wedge (slot 0) -->
+            @if (options[0]; as opt0) {
+              <g
+                class="radial-wedge wedge-top"
+                [class.selected]="selectedIndex === 0"
+                (mouseenter)="selectedIndex = 0"
+                (click)="executeOption(opt0, wheel)"
+              >
+                <path
+                  d="M 190 190 L 72 72 A 166 166 0 0 1 308 72 Z"
+                  class="wedge-shape"
+                />
+                <text x="190" y="72" class="wedge-label">{{ opt0.label }}</text>
+              </g>
+            }
+
+            <!-- Right quadrant wedge (slot 1) -->
+            @if (options[1]; as opt1) {
+              @let lines1 = splitLabelLines(opt1.label);
+              <g
+                class="radial-wedge wedge-right"
+                [class.selected]="selectedIndex === 1"
+                (mouseenter)="selectedIndex = 1"
+                (click)="executeOption(opt1, wheel)"
+              >
+                <path
+                  d="M 190 190 L 308 72 A 166 166 0 0 1 308 308 Z"
+                  class="wedge-shape"
+                />
+                <text x="307" y="190" class="wedge-label">
+                  @if (lines1.length === 2) {
+                    <tspan x="307" dy="-0.55em">{{ lines1[0] }}</tspan>
+                    <tspan x="307" dy="1.18em">{{ lines1[1] }}</tspan>
+                  } @else {
+                    {{ lines1[0] }}
+                  }
+                </text>
+              </g>
+            }
+
+            <!-- Bottom quadrant wedge (slot 2) -->
+            @if (options[2]; as opt2) {
+              <g
+                class="radial-wedge wedge-bottom"
+                [class.selected]="selectedIndex === 2"
+                (mouseenter)="selectedIndex = 2"
+                (click)="executeOption(opt2, wheel)"
+              >
+                <path
+                  d="M 190 190 L 308 308 A 166 166 0 0 1 72 308 Z"
+                  class="wedge-shape"
+                />
+                <text x="190" y="308" class="wedge-label">{{ opt2.label }}</text>
+              </g>
+            }
+
+            <!-- Left quadrant wedge (slot 3) -->
+            @if (options[3]; as opt3) {
+              @let lines3 = splitLabelLines(opt3.label);
+              <g
+                class="radial-wedge wedge-left"
+                [class.selected]="selectedIndex === 3"
+                (mouseenter)="selectedIndex = 3"
+                (click)="executeOption(opt3, wheel)"
+              >
+                <path
+                  d="M 190 190 L 72 308 A 166 166 0 0 1 72 72 Z"
+                  class="wedge-shape"
+                />
+                <text x="73" y="190" class="wedge-label">
+                  @if (lines3.length === 2) {
+                    <tspan x="73" dy="-0.55em">{{ lines3[0] }}</tspan>
+                    <tspan x="73" dy="1.18em">{{ lines3[1] }}</tspan>
+                  } @else {
+                    {{ lines3[0] }}
+                  }
+                </text>
+              </g>
+            }
+
+            <circle cx="190" cy="190" r="68" class="ring-inner" />
+          </svg>
+
+          <div class="radial-center">
+            <span class="radial-target">{{ getTargetDisplayName(wheel) }}</span>
+          </div>
+        } @else {
+          <!-- Option 1: Classic Skyrim List (SkyUI / Vanilla Magic Menu style) -->
+          <div class="spell-list-panel">
+            <div class="panel-header">
+              <span class="panel-title">Teach Magic</span>
+              <span class="panel-target">{{ getTargetDisplayName(wheel) }}</span>
+            </div>
+
+            <div class="school-tabs" role="tablist">
+              @for (tab of schoolTabs; track tab) {
+                <button
+                  type="button"
+                  class="school-tab"
+                  [class.active]="selectedSchool === tab"
+                  (click)="setSchoolTab(tab)"
+                >
+                  {{ tab }}
+                </button>
+              }
+            </div>
+
+            <div class="spell-scroll-list">
+              @if (localSpells$ | async; as spells) {
+                @for (p of filterSpells(spells); track p.hex) {
+                  <button
+                    type="button"
+                    class="spell-row"
+                    [class.active]="spellHex === p.hex"
+                    (click)="selectPreset(p)"
+                  >
+                    <span class="spell-row-sigil">&#10022;</span>
+                    <span class="spell-row-name">{{ p.name }}</span>
+                    <span class="spell-row-school">{{ p.school }}</span>
+                    <span class="spell-row-tier">
+                      {{ p.difficulty >= 3 ? 'Adept+' : p.difficulty === 2 ? 'Apprentice' : 'Novice' }}
+                    </span>
+                  </button>
+                } @empty {
+                  <div class="spell-empty">
+                    No {{ selectedSchool === 'All' ? '' : selectedSchool + ' ' }}spells learned yet.
+                  </div>
+                }
+              }
+            </div>
+
+            <div class="spell-preview-card">
+              <div class="preview-line">
+                <span class="preview-label">Selected</span>
+                <span class="preview-value">{{ spellName || 'Choose a spell above' }}</span>
+              </div>
+              <div class="preview-line">
+                <label class="preview-label" for="teach-tier">Tier</label>
+                <select id="teach-tier" [(ngModel)]="difficulty">
+                  <option [ngValue]="1">Novice (3 nodes)</option>
+                  <option [ngValue]="2">Apprentice (4 nodes)</option>
+                  <option [ngValue]="3">Adept+ (5 nodes)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="panel-actions">
+              <button type="button" class="action-btn" (click)="showSpellPicker = false">
+                Back
+              </button>
+              <button
+                type="button"
+                class="action-btn primary"
+                [disabled]="!spellHex"
+                (click)="sendTeach(wheel.targetPlayerId)"
+              >
+                Teach Spell
+              </button>
+            </div>
+          </div>
+        }
+      </div>
+    </div>
+  }
+}

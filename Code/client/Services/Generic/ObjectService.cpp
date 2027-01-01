@@ -23,6 +23,7 @@
 #include <Forms/BGSEncounterZone.h>
 #include <Forms/TESFaction.h>
 #include <Games/TES.h>
+#include <Games/ActorExtension.h>
 
 #include <inttypes.h>
 
@@ -250,6 +251,42 @@ entt::entity ObjectService::CreateObjectEntity(const uint32_t acFormId, const ui
 
 void ObjectService::OnActivate(const ActivateEvent& acEvent) noexcept
 {
+    // Open the proximity radial interaction wheel when pressing Activate (E) on a nearby remote player.
+    if (m_transport.IsConnected() && acEvent.pActivator == PlayerCharacter::Get())
+    {
+        if (Actor* pTargetActor = Cast<Actor>(acEvent.pObject))
+        {
+            if (pTargetActor->GetExtension()->IsRemotePlayer() && !acEvent.pActivator->actorState.IsSneaking())
+            {
+                const float dx = acEvent.pActivator->position.x - pTargetActor->position.x;
+                const float dy = acEvent.pActivator->position.y - pTargetActor->position.y;
+                const float dz = acEvent.pActivator->position.z - pTargetActor->position.z;
+                if (dx * dx + dy * dy + dz * dz <= (450.f * 450.f))
+                {
+                    auto view = m_world.view<FormIdComponent, PlayerComponent>();
+                    for (const auto entity : view)
+                    {
+                        if (view.get<FormIdComponent>(entity).Id == pTargetActor->formID)
+                        {
+                            const uint32_t cPlayerId = view.get<PlayerComponent>(entity).Id;
+                            String cName = (pTargetActor->GetName() && pTargetActor->GetName()[0] != '\0') ? pTargetActor->GetName() : "";
+                            if (cName.empty())
+                            {
+                                const auto& cPlayers = m_world.GetPartyService().GetPlayers();
+                                if (auto it = cPlayers.find(cPlayerId); it != cPlayers.end() && !it->second.empty())
+                                    cName = it->second;
+                                else
+                                    cName = ("Prisoner (" + std::to_string(cPlayerId) + ")").c_str();
+                            }
+                            m_world.GetOverlayService().OpenInteractionWheel(cPlayerId, cName);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (acEvent.ActivateFlag)
     {
         acEvent.pObject->Activate(acEvent.pActivator, acEvent.Unk1, acEvent.pObjectToGet, acEvent.Count, acEvent.DefaultProcessing);

@@ -234,8 +234,55 @@ interface SkyrimTogether {
     callback: SkyrimTogetherTypes.TimeSkipVoteCallback,
   ): void;
 
+  on(
+    event: 'openInteractionWheel',
+    callback: (targetPlayerId: number, targetName: string) => void,
+  ): void;
+  on(event: 'setLocalInventory', callback: (encoded: string) => void): void;
+  on(event: 'setLocalSpells', callback: (encoded: string) => void): void;
+  on(
+    event: 'tradeState',
+    callback: (
+      state: number,
+      partnerPlayerId: number,
+      partnerName: string,
+      selfGold: number,
+      partnerGold: number,
+      selfReady: boolean,
+      partnerReady: boolean,
+      selfConfirmed: boolean,
+      partnerConfirmed: boolean,
+      selfItemsEncoded: string,
+      partnerItemsEncoded: string,
+      statusMessage: string,
+    ) => void,
+  ): void;
+  on(
+    event: 'spellTeachState',
+    callback: (
+      state: number,
+      partnerPlayerId: number,
+      partnerName: string,
+      spellModId: number,
+      spellBaseId: number,
+      spellName: string,
+      difficulty: number,
+      statusMessage: string,
+    ) => void,
+  ): void;
+  on(
+    event: 'teachSpell',
+    callback: (modId: number, baseId: number, spellName: string) => void,
+  ): void;
+
   /** Remove listener from when the application is first initialized. */
   off(event: 'init', callback?: SkyrimTogetherTypes.InitCallback): void;
+  off(event: 'openInteractionWheel', callback?: (...args: any[]) => void): void;
+  off(event: 'setLocalInventory', callback?: (...args: any[]) => void): void;
+  off(event: 'setLocalSpells', callback?: (...args: any[]) => void): void;
+  off(event: 'tradeState', callback?: (...args: any[]) => void): void;
+  off(event: 'spellTeachState', callback?: (...args: any[]) => void): void;
+  off(event: 'teachSpell', callback?: (...args: any[]) => void): void;
 
   /** Remove listener from when the UI is activated. */
   off(event: 'activate', callback?: SkyrimTogetherTypes.ActivateCallback): void;
@@ -465,4 +512,25 @@ interface SkyrimTogether {
 
   /** Show a message in the game's notification area, top left. */
   showHudMessage(message: string): void;
+
+  closeInteractionWheel(): void;
+  requestLocalInventory(): void;
+  requestLocalSpells(): void;
+  tradeAction(
+    action: number,
+    targetPlayerId: number,
+    itemModId: number,
+    itemBaseId: number,
+    itemCount: number,
+    itemName: string,
+    goldAmount: number,
+  ): void;
+  spellTeachAction(
+    action: number,
+    targetPlayerId: number,
+    spellModId: number,
+    spellBaseId: number,
+    spellName: string,
+    difficulty: number,
+  ): void;
 }
