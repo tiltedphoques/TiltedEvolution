@@ -27,6 +27,7 @@ Player::Player(Player&& aRhs) noexcept
     , m_party{std::exchange(aRhs.m_party, {})}
     , m_questLog{std::exchange(aRhs.m_questLog, {})}
     , m_cell{std::exchange(aRhs.m_cell, {})}
+    , m_isDowned{std::exchange(aRhs.m_isDowned, false)}
 {
 }
 
@@ -88,6 +89,11 @@ void Player::SetStringCacheId(uint32_t aStringCacheId) noexcept
 void Player::SetLevel(uint16_t aLevel) noexcept
 {
     m_level = aLevel;
+}
+
+void Player::SetDowned(bool aDowned) noexcept
+{
+    m_isDowned = aDowned;
 }
 
 void Player::SetCellComponent(const CellIdComponent& aCellComponent) noexcept

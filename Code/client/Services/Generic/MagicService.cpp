@@ -45,6 +45,7 @@ MagicService::MagicService(World& aWorld, entt::dispatcher& aDispatcher, Transpo
     m_notifyAddTargetConnection = m_dispatcher.sink<NotifyAddTarget>().connect<&MagicService::OnNotifyAddTarget>(this);
     m_removeSpellEventConnection = m_dispatcher.sink<RemoveSpellEvent>().connect<&MagicService::OnRemoveSpellEvent>(this);
     m_notifyRemoveSpell = m_dispatcher.sink<NotifyRemoveSpell>().connect<&MagicService::OnNotifyRemoveSpell>(this);
+    m_notifyTeachSpell = m_dispatcher.sink<NotifyTeachSpell>().connect<&MagicService::OnNotifyTeachSpell>(this);
 }
 
 void MagicService::OnUpdate(const UpdateEvent& acEvent) noexcept
@@ -446,6 +447,39 @@ void MagicService::OnNotifyAddTarget(const NotifyAddTarget& acMessage) noexcept
     if (pEffect->IsSlowEffect())
         pActor = PlayerCharacter::Get();
 
+    // Healing spell revive: if local player is downed in a party and receives a beneficial
+    // value-modifier heal effect from a party member, feed the heal-revive accumulator.
+    if (pActor == PlayerCharacter::Get() && pCaster && pCaster != pActor && pEffect && pEffect->pEffectSetting &&
+        pEffect->IsHealingEffect() && m_world.GetPlayerService().IsLocalPlayerDowned())
+    {
+        const uint32_t cFlags = pEffect->pEffectSetting->flags;
+        const bool cIsHostileOrDetrimental = (cFlags & 0x05u) != 0; // kHostile (0x01) | kDetrimental (0x04)
+        if (!cIsHostileOrDetrimental)
+        {
+            auto playerView = m_world.view<FormIdComponent, PlayerComponent>();
+            for (const auto entity : playerView)
+            {
+                if (playerView.get<FormIdComponent>(entity).Id == pCaster->formID)
+                {
+                    const uint32_t cCasterPlayerId = playerView.get<PlayerComponent>(entity).Id;
+                    String casterName = (pCaster->GetName() && pCaster->GetName()[0] != '\0') ? pCaster->GetName() : "";
+                    if (casterName.empty())
+                    {
+                        const auto& cPlayers = m_world.GetPartyService().GetPlayers();
+                        if (auto it = cPlayers.find(cCasterPlayerId); it != cPlayers.end() && !it->second.empty())
+                            casterName = it->second;
+                        else
+                            casterName = ("Prisoner (" + std::to_string(cCasterPlayerId) + ")").c_str();
+                    }
+                    const bool cIsConcentration = pEffect->pEffectSetting->castType == static_cast<uint32_t>(MagicSystem::CastingType::CONCENTRATION);
+                    const float cMag = (acMessage.Magnitude > 0.0f) ? acMessage.Magnitude : pEffect->data.fMagnitude;
+                    m_world.GetPlayerService().OnHealingSpellReceived(cCasterPlayerId, casterName, cMag, cIsConcentration);
+                    break;
+                }
+            }
+        }
+    }
+
     pActor->magicTarget.AddTarget(data, acMessage.ApplyHealPerkBonus, acMessage.ApplyStaminaPerkBonus);
     spdlog::debug("Applied remote magic effect");
 }
@@ -517,6 +551,31 @@ void MagicService::OnNotifyRemoveSpell(const NotifyRemoveSpell& acMessage) noexc
     // Remove the spell from the actor
     //spdlog::info(__FUNCTION__ ": removing spell with form id {:X} from actor with form id {:X}", cSpellId, targetFormId);
     pActor->RemoveSpell(pSpell);
+}
+
+void MagicService::OnNotifyTeachSpell(const NotifyTeachSpell& acMessage) noexcept
+{
+    auto* pPlayer = PlayerCharacter::Get();
+    if (!pPlayer)
+        return;
+
+    const uint32_t cSpellId = World::Get().GetModSystem().GetGameId(acMessage.SpellId);
+    if (cSpellId == 0)
+    {
+        spdlog::error("{}: failed to retrieve spell id, GameId base: {:X}, mod: {:X}", __FUNCTION__,
+                      acMessage.SpellId.BaseId, acMessage.SpellId.ModId);
+        return;
+    }
+
+    MagicItem* pSpell = Cast<MagicItem>(TESForm::GetById(cSpellId));
+    if (!pSpell)
+    {
+        spdlog::error("{}: failed to retrieve spell form {:X}", __FUNCTION__, cSpellId);
+        return;
+    }
+
+    const bool cAdded = pPlayer->AddSpell(pSpell, true);
+    spdlog::info("Learned spell {:X} from player '{}' ({:X}): {}", cSpellId, acMessage.TeacherName.c_str(), acMessage.TeacherPlayerId, cAdded);
 }
 
 void MagicService::ApplyQueuedEffects() noexcept

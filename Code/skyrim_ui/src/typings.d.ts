@@ -234,8 +234,34 @@ interface SkyrimTogether {
     callback: SkyrimTogetherTypes.TimeSkipVoteCallback,
   ): void;
 
+  /** Add listener for local downed/bleedout HUD updates. */
+  on(
+    event: 'setDownedHud',
+    callback: (
+      active: boolean,
+      remainingSeconds: number,
+      maxSeconds: number,
+      givingUp: boolean,
+      reviverName: string,
+      reviveProgress: number,
+    ) => void,
+  ): void;
+
+  /** Add listener for downed ally hold-E revive prompt updates. */
+  on(
+    event: 'setRevivePrompt',
+    callback: (
+      visible: boolean,
+      targetName: string,
+      progressPercent: number,
+      isHolding: boolean,
+    ) => void,
+  ): void;
+
   /** Remove listener from when the application is first initialized. */
   off(event: 'init', callback?: SkyrimTogetherTypes.InitCallback): void;
+  off(event: 'setDownedHud', callback?: (...args: any[]) => void): void;
+  off(event: 'setRevivePrompt', callback?: (...args: any[]) => void): void;
 
   /** Remove listener from when the UI is activated. */
   off(event: 'activate', callback?: SkyrimTogetherTypes.ActivateCallback): void;

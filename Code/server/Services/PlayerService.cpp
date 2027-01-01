@@ -11,6 +11,11 @@
 #include <Messages/EnterInteriorCellRequest.h>
 #include <Messages/CharacterSpawnRequest.h>
 #include <Messages/PlayerRespawnRequest.h>
+#include <Messages/PlayerDownedRequest.h>
+#include <Messages/RevivePlayerRequest.h>
+#include <Messages/NotifyPlayerDowned.h>
+#include <Messages/NotifyRevivePlayer.h>
+#include <common/DownedLogic.h>
 #include <Messages/NotifyInventoryChanges.h>
 #include <Messages/NotifyPlayerRespawn.h>
 #include <Messages/NotifyRespawn.h>
@@ -31,6 +36,8 @@ PlayerService::PlayerService(World& aWorld, entt::dispatcher& aDispatcher) noexc
     , m_exteriorCellEnterConnection(aDispatcher.sink<PacketEvent<EnterExteriorCellRequest>>().connect<&PlayerService::HandleExteriorCellEnter>(this))
     , m_playerRespawnConnection(aDispatcher.sink<PacketEvent<PlayerRespawnRequest>>().connect<&PlayerService::OnPlayerRespawnRequest>(this))
     , m_playerLevelConnection(aDispatcher.sink<PacketEvent<PlayerLevelRequest>>().connect<&PlayerService::OnPlayerLevelRequest>(this))
+    , m_playerDownedConnection(aDispatcher.sink<PacketEvent<PlayerDownedRequest>>().connect<&PlayerService::OnPlayerDownedRequest>(this))
+    , m_revivePlayerConnection(aDispatcher.sink<PacketEvent<RevivePlayerRequest>>().connect<&PlayerService::OnRevivePlayerRequest>(this))
 {
 }
 
@@ -96,6 +103,11 @@ void PlayerService::HandleExteriorCellEnter(const PacketEvent<EnterExteriorCellR
 
         auto cell = CellIdComponent{message.CellId, message.WorldSpaceId, message.CurrentCoords};
 
+        if (auto* pCellIdComponent = m_world.try_get<CellIdComponent>(entity))
+        {
+            *pCellIdComponent = cell;
+        }
+
         if (pPlayer->GetCellComponent())
         {
             m_world.GetDispatcher().trigger(CharacterExteriorCellChangeEvent{pPlayer, entity, message.WorldSpaceId, message.CurrentCoords});
@@ -124,8 +136,9 @@ void PlayerService::HandleInteriorCellEnter(const PacketEvent<EnterInteriorCellR
     {
         auto entity = *pPlayer->GetCharacter();
 
-        if (auto pCellIdComponent = m_world.try_get<CellIdComponent>(entity); pCellIdComponent)
+        if (auto* pCellIdComponent = m_world.try_get<CellIdComponent>(entity))
         {
+            *pCellIdComponent = cell;
             m_world.GetDispatcher().trigger(CharacterInteriorCellChangeEvent{pPlayer, entity, message.CellId});
         }
     }
@@ -152,6 +165,21 @@ void PlayerService::HandleInteriorCellEnter(const PacketEvent<EnterInteriorCellR
 
 void PlayerService::OnPlayerRespawnRequest(const PacketEvent<PlayerRespawnRequest>& acMessage) const noexcept
 {
+    acMessage.pPlayer->SetDowned(false);
+
+    if (auto* pParty = m_world.GetPartyService().GetPlayerParty(acMessage.pPlayer))
+    {
+        NotifyPlayerDowned notify{};
+        notify.PlayerId = acMessage.pPlayer->GetId();
+        notify.IsDowned = false;
+        notify.IsPartyWipe = false;
+        for (Player* pMember : pParty->Members)
+        {
+            if (pMember != acMessage.pPlayer)
+                pMember->Send(notify);
+        }
+    }
+
     float goldLossFactor = fGoldLossFactor.as_float();
 
     auto character = acMessage.pPlayer->GetCharacter();
@@ -214,4 +242,177 @@ void PlayerService::OnPlayerLevelRequest(const PacketEvent<PlayerLevelRequest>& 
     notify.NewLevel = acMessage.Packet.NewLevel;
 
     GameServer::Get()->SendToPlayers(notify, acMessage.pPlayer);
+}
+
+void PlayerService::CheckAndTriggerPartyWipe(uint32_t aPartyId) const noexcept
+{
+    const auto* pParty = m_world.GetPartyService().GetById(aPartyId);
+    if (!pParty || pParty->Members.empty())
+        return;
+
+    // If only 1 member remains in the party and they are downed, they cannot be revived -> force wipe respawn.
+    if (pParty->Members.size() == 1)
+    {
+        Player* pSole = pParty->Members.front();
+        if (pSole && pSole->IsDowned())
+        {
+            pSole->SetDowned(false);
+            NotifyPlayerDowned notify{};
+            notify.PlayerId = pSole->GetId();
+            notify.IsDowned = false;
+            notify.IsPartyWipe = true;
+            pSole->Send(notify);
+            spdlog::info("[DeathSystem] Sole remaining party member {} is downed; triggering respawn.", pSole->GetId());
+        }
+        return;
+    }
+
+    std::vector<bool> flags;
+    flags.reserve(pParty->Members.size());
+    for (const Player* pMember : pParty->Members)
+        flags.push_back(pMember && pMember->IsDowned());
+
+    if (!DownedLogic::ShouldTriggerPartyWipe(flags))
+        return;
+
+    spdlog::info("[DeathSystem] Party {} wiped ({} members); triggering respawn for all members.", aPartyId, pParty->Members.size());
+
+    for (Player* pMember : pParty->Members)
+    {
+        if (!pMember)
+            continue;
+        pMember->SetDowned(false);
+    }
+
+    for (Player* pTarget : pParty->Members)
+    {
+        if (!pTarget)
+            continue;
+        NotifyPlayerDowned notify{};
+        notify.PlayerId = pTarget->GetId();
+        notify.IsDowned = false;
+        notify.IsPartyWipe = true;
+        for (Player* pRecipient : pParty->Members)
+        {
+            if (pRecipient)
+                pRecipient->Send(notify);
+        }
+    }
+}
+
+void PlayerService::OnPlayerDownedRequest(const PacketEvent<PlayerDownedRequest>& acMessage) const noexcept
+{
+    Player* pPlayer = acMessage.pPlayer;
+    if (!pPlayer)
+        return;
+
+    const bool cIsDowned = acMessage.Packet.IsDowned;
+    auto& partyService = m_world.GetPartyService();
+    auto* pParty = partyService.GetPlayerParty(pPlayer);
+
+    // Solo or 1-member party: never leave player stuck in downed state.
+    if (!pParty || pParty->Members.size() <= 1)
+    {
+        pPlayer->SetDowned(false);
+        if (cIsDowned)
+        {
+            NotifyPlayerDowned notify{};
+            notify.PlayerId = pPlayer->GetId();
+            notify.IsDowned = false;
+            notify.IsPartyWipe = true;
+            pPlayer->Send(notify);
+        }
+        return;
+    }
+
+    pPlayer->SetDowned(cIsDowned);
+    spdlog::info("[DeathSystem] Player {} ({}) downed={}", pPlayer->GetId(), pPlayer->GetUsername().c_str(), cIsDowned);
+
+    if (cIsDowned && pPlayer->GetParty().JoinedPartyId)
+    {
+        const uint32_t cPartyId = *pPlayer->GetParty().JoinedPartyId;
+        std::vector<bool> flags;
+        flags.reserve(pParty->Members.size());
+        for (const Player* pMember : pParty->Members)
+            flags.push_back(pMember && pMember->IsDowned());
+
+        if (DownedLogic::ShouldTriggerPartyWipe(flags))
+        {
+            CheckAndTriggerPartyWipe(cPartyId);
+            return;
+        }
+    }
+
+    NotifyPlayerDowned notify{};
+    notify.PlayerId = pPlayer->GetId();
+    notify.IsDowned = cIsDowned;
+    notify.IsPartyWipe = false;
+
+    for (Player* pMember : pParty->Members)
+    {
+        if (pMember && pMember != pPlayer)
+            pMember->Send(notify);
+    }
+}
+
+void PlayerService::OnRevivePlayerRequest(const PacketEvent<RevivePlayerRequest>& acMessage) const noexcept
+{
+    Player* pReviver = acMessage.pPlayer;
+    if (!pReviver)
+        return;
+
+    const auto& req = acMessage.Packet;
+    Player* pTarget = m_world.GetPlayerManager().GetById(req.TargetPlayerId);
+    if (!pTarget || pTarget == pReviver)
+        return;
+
+    auto& partyService = m_world.GetPartyService();
+    auto* pParty = partyService.GetPlayerParty(pReviver);
+    if (!pParty || std::find(pParty->Members.begin(), pParty->Members.end(), pTarget) == pParty->Members.end())
+        return;
+
+    if (pReviver->IsDowned() || !pTarget->IsDowned())
+        return;
+
+    // Validate same cell and reasonable distance if both characters have movement components.
+    if (pReviver->GetCellComponent().Cell != pTarget->GetCellComponent().Cell)
+        return;
+
+    if (pReviver->GetCharacter() && pTarget->GetCharacter())
+    {
+        const auto* pReviverMov = m_world.try_get<MovementComponent>(*pReviver->GetCharacter());
+        const auto* pTargetMov = m_world.try_get<MovementComponent>(*pTarget->GetCharacter());
+        if (pReviverMov && pTargetMov)
+        {
+            const float dx = pReviverMov->Position.x - pTargetMov->Position.x;
+            const float dy = pReviverMov->Position.y - pTargetMov->Position.y;
+            const float dz = pReviverMov->Position.z - pTargetMov->Position.z;
+            constexpr float cMaxSq = DownedLogic::kServerReviveMaxRangeUnits * DownedLogic::kServerReviveMaxRangeUnits;
+            if (dx * dx + dy * dy + dz * dz > cMaxSq)
+                return;
+        }
+    }
+
+    NotifyRevivePlayer notify{};
+    notify.ReviverPlayerId = pReviver->GetId();
+    notify.ReviverName = pReviver->GetUsername();
+    notify.ProgressPercent = req.ProgressPercent;
+    notify.Completed = req.Completed;
+    pTarget->Send(notify);
+
+    if (req.Completed)
+    {
+        pTarget->SetDowned(false);
+        spdlog::info("[DeathSystem] Player {} ({}) revived by {} ({})", pTarget->GetId(), pTarget->GetUsername().c_str(), pReviver->GetId(), pReviver->GetUsername().c_str());
+
+        NotifyPlayerDowned cleared{};
+        cleared.PlayerId = pTarget->GetId();
+        cleared.IsDowned = false;
+        cleared.IsPartyWipe = false;
+        for (Player* pMember : pParty->Members)
+        {
+            if (pMember && pMember != pTarget)
+                pMember->Send(cleared);
+        }
+    }
 }

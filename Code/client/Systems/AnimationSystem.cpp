@@ -25,6 +25,26 @@ void AnimationSystem::Update(World& aWorld, Actor* apActor, RemoteAnimationCompo
 {
     auto& actions = aAnimationComponent.TimePoints;
 
+    // While a remote player is downed, pause incoming owner animation events so they
+    // do not fight the local native bleedout pose (which caused half-sunk proxies).
+    if (apActor)
+    {
+        auto playerView = aWorld.view<FormIdComponent, PlayerComponent>();
+        for (const auto entity : playerView)
+        {
+            if (playerView.get<FormIdComponent>(entity).Id == apActor->formID)
+            {
+                const uint32_t cPlayerId = playerView.get<PlayerComponent>(entity).Id;
+                if (aWorld.GetPlayerService().IsRemotePlayerDowned(cPlayerId))
+                {
+                    actions.clear();
+                    return;
+                }
+                break;
+            }
+        }
+    }
+
     const auto it = std::begin(actions);
     if (it != std::end(actions) && it->Tick <= aTick)
     {

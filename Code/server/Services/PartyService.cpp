@@ -352,13 +352,15 @@ void PartyService::RemovePlayerFromParty(Player* apPlayer) noexcept
     if (pPartyComponent->JoinedPartyId)
     {
         auto id = *pPartyComponent->JoinedPartyId;
+        apPlayer->SetDowned(false);
 
         Party& party = m_parties[id];
         auto& members = party.Members;
 
         members.erase(std::find(std::begin(members), std::end(members), apPlayer));
 
-        if (members.empty())
+        const bool cPartySurvives = !members.empty();
+        if (!cPartySurvives)
         {
             m_parties.erase(id);
         }
@@ -374,6 +376,9 @@ void PartyService::RemovePlayerFromParty(Player* apPlayer) noexcept
         }
 
         pPartyComponent->JoinedPartyId.reset();
+
+        if (cPartySurvives)
+            m_world.GetPlayerService().CheckAndTriggerPartyWipe(id);
 
         spdlog::debug("[PartyService]: Sending party left event to player.");
         NotifyPartyLeft leftMessage;
