@@ -14,11 +14,12 @@ struct WeatherService
     TP_NOCOPYMOVE(WeatherService);
 
 protected:
-    void OnWeatherChange(const PacketEvent<RequestWeatherChange>& acMessage) const noexcept;
+    void OnWeatherChange(const PacketEvent<RequestWeatherChange>& acMessage) noexcept;
     void OnRequestCurrentWeather(const PacketEvent<RequestCurrentWeather>& acMessage) const noexcept;
 
 private:
     World& m_world;
+    GameId m_cachedGlobalWeather{};
 
     entt::scoped_connection m_weatherChangeConnection;
     entt::scoped_connection m_currentWeatherConnection;

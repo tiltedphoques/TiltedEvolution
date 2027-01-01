@@ -3,6 +3,7 @@
 struct World;
 struct TransportService;
 struct UpdateEvent;
+struct ConnectedEvent;
 struct DisconnectedEvent;
 struct PartyJoinedEvent;
 struct PartyLeftEvent;
@@ -20,6 +21,7 @@ struct WeatherService
 
 protected:
     void OnUpdate(const UpdateEvent& acEvent) noexcept;
+    void OnConnected(const ConnectedEvent& acEvent) noexcept;
     void OnDisconnected(const DisconnectedEvent& acEvent) noexcept;
     void OnPartyJoinedEvent(const PartyJoinedEvent& acEvent) noexcept;
     void OnPartyLeftEvent(const PartyLeftEvent& acEvent) noexcept;
@@ -44,6 +46,7 @@ private:
     uint32_t m_cachedWeatherId{};
 
     entt::scoped_connection m_updateConnection;
+    entt::scoped_connection m_connectedConnection;
     entt::scoped_connection m_disconnectConnection;
     entt::scoped_connection m_partyJoinedConnection;
     entt::scoped_connection m_partyLeftConnection;
